@@ -1,0 +1,18 @@
+# .NET build & publish outputs
+bin/
+obj/
+dist/
+dist-*/
+*.user
+*.suo
+.vs/
+
+# Frontend dependencies & build cache
+ui/node_modules/
+ui/.vite/
+ui/dist/
+
+# Local logs & OS files
+*.log
+.DS_Store
+Thumbs.db
