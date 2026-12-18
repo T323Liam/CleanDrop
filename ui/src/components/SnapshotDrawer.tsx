@@ -120,7 +120,10 @@ export function SnapshotDrawer({
                   return (
                     <div
                       key={snap.id}
-                      className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 transition-colors"
+                      onClick={() => hasDetails && setExpandedId(isExpanded ? null : snap.id)}
+                      className={`rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 transition-colors ${
+                        hasDetails ? 'hover:border-[var(--card-border-hover)] cursor-pointer' : ''
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
@@ -141,7 +144,10 @@ export function SnapshotDrawer({
                         ) : (
                           <button
                             disabled={restoringId === snap.id}
-                            onClick={() => onRestore(snap.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRestore(snap.id);
+                            }}
                             className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 transition-colors cursor-pointer disabled:opacity-50"
                           >
                             <RotateCcw className={`w-3 h-3 ${restoringId === snap.id ? 'animate-spin' : ''}`} />
@@ -164,7 +170,10 @@ export function SnapshotDrawer({
                         {hasDetails && (
                           <button
                             type="button"
-                            onClick={() => setExpandedId(isExpanded ? null : snap.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedId(isExpanded ? null : snap.id);
+                            }}
                             className="inline-flex items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
                           >
                             <span>明细</span>
@@ -176,7 +185,10 @@ export function SnapshotDrawer({
                       </div>
 
                       {isExpanded && hasDetails && (
-                        <div className="mt-2 pt-2 border-t border-black/5 dark:border-white/5 max-h-36 overflow-y-auto space-y-1 text-[10.5px] font-mono text-[var(--text-secondary)]">
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="mt-2 pt-2 border-t border-black/5 dark:border-white/5 max-h-36 overflow-y-auto space-y-1 text-[10.5px] font-mono text-[var(--text-secondary)] cursor-default"
+                        >
                           {snap.recycledPaths.map((p, idx) => (
                             <div key={`f-${idx}`} className="truncate select-text cursor-text" title={p}>
                               {p}

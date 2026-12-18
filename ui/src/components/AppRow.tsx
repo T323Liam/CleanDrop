@@ -103,7 +103,10 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
         />
       )}
 
-      <div className="px-4 py-3 flex items-center gap-3.5">
+      <div
+        onClick={handleToggleExpand}
+        className="px-4 py-3 flex items-center gap-3.5 cursor-pointer"
+      >
         {/* App Icon */}
         <div className="relative w-10 h-10 rounded-xl shrink-0 flex items-center justify-center overflow-hidden bg-[var(--surface-subtle)] border border-black/5 dark:border-white/8">
           {app.iconDataUrl ? (
@@ -172,7 +175,7 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
         {/* Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
           {needsManual ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
               <button
                 onClick={() => onUninstall(app, { interactive: true })}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer"
@@ -192,7 +195,8 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
             <motion.button
               whileTap={{ scale: 0.95 }}
               disabled={isBusy}
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 if (confirmingUninstall) {
                   setConfirmingUninstall(false);
                   onUninstall(app);
@@ -229,8 +233,12 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
           )}
 
           <button
-            onClick={handleToggleExpand}
-            title="查看详情"
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleExpand();
+            }}
+            title={expanded ? '收起详情' : '展开详情'}
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
           >
             <motion.div animate={{ rotate: expanded ? 180 : 0 }} transition={{ duration: 0.2 }}>

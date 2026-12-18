@@ -479,7 +479,7 @@ export function App() {
               ) : (
                 <>
                   共 {apps.length} 个应用
-                  {totalInstalledBytes > 0 ? ` · 共 ${formatBytes(totalInstalledBytes)}` : ''}
+                  {totalInstalledBytes > 0 ? ` · ${formatBytes(totalInstalledBytes)}` : ''}
                 </>
               )}
             </p>
