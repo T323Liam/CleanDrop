@@ -146,20 +146,23 @@
                     </Border>
                 </Grid>
 
-                <TextBlock Text="CleanDrop"
+                <TextBlock x:Name="SplashTitle"
+                           Text="CleanDrop"
                            Margin="0,6,0,0"
                            FontSize="19"
                            FontWeight="SemiBold"
                            Foreground="#0F172A"
                            HorizontalAlignment="Center" />
-                <TextBlock Text="正在扫描已安装应用..."
+                <TextBlock x:Name="SplashSubtitle"
+                           Text="正在加载应用..."
                            Margin="0,5,0,0"
                            FontSize="12.5"
                            Foreground="#64748B"
                            HorizontalAlignment="Center" />
 
                 <!-- Fluent indeterminate sliding progress pill -->
-                <Border Width="172"
+                <Border x:Name="SplashTrack"
+                        Width="172"
                         Height="4"
                         Margin="0,18,0,0"
                         CornerRadius="2"

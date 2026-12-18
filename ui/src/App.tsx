@@ -26,10 +26,21 @@ type FilterMode = 'all' | 'desktop' | 'store';
 type SortMode = 'size' | 'name' | 'date';
 
 const SORT_OPTIONS: { value: SortMode; label: string }[] = [
-  { value: 'size', label: '按体积从大到小' },
-  { value: 'name', label: '按名称 A-Z' },
-  { value: 'date', label: '按最近安装' }
+  { value: 'size', label: '体积最大' },
+  { value: 'name', label: '按名称' },
+  { value: 'date', label: '最近安装' }
 ];
+
+function getInitialDarkMode(): boolean {
+  try {
+    const saved = window.localStorage.getItem('cleandrop-theme');
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+}
 
 export function App() {
   const [apps, setApps] = useState<InstalledApp[]>([]);
@@ -37,7 +48,8 @@ export function App() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<FilterMode>('all');
   const [sortBy, setSortBy] = useState<SortMode>('size');
-  const [isDark, setIsDark] = useState(false);
+  const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
+  const [isMaximized, setIsMaximized] = useState(false);
 
   const [progressMap, setProgressMap] = useState<Record<string, UninstallProgressEvent>>({});
   const [activePill, setActivePill] = useState<UninstallProgressEvent | null>(null);
@@ -71,6 +83,18 @@ export function App() {
     bridge.setTheme(isDark);
   }, [isDark]);
 
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('cleandrop-theme', next ? 'dark' : 'light');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
   // Hide native WPF splash immediately once initial app scan finishes
   useEffect(() => {
     if (!bridge.isNative || loading || initialReadySentRef.current) return;
@@ -78,24 +102,26 @@ export function App() {
     bridge.notifyReady();
   }, [loading]);
 
-  // Allow window edge/corner resizing from the inner 5px inside WebView2
+  // Allow edge/corner resizing only when window is normal; leave right edge free for scrollbar
   useEffect(() => {
-    if (!bridge.isNative) return;
-    const EDGE = 5;
+    if (!bridge.isNative || isMaximized) {
+      document.body.style.cursor = '';
+      return;
+    }
+    const EDGE = 3;
     const getHitTest = (x: number, y: number) => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       const left = x < EDGE;
-      const right = x >= w - EDGE;
+      const rightCorner = x >= w - EDGE && (y < EDGE || y >= h - EDGE);
       const top = y < EDGE;
       const bottom = y >= h - EDGE;
 
       if (top && left) return { ht: 13, cursor: 'nwse-resize' };
-      if (top && right) return { ht: 14, cursor: 'nesw-resize' };
+      if (top && rightCorner) return { ht: 14, cursor: 'nesw-resize' };
       if (bottom && left) return { ht: 16, cursor: 'nesw-resize' };
-      if (bottom && right) return { ht: 17, cursor: 'nwse-resize' };
+      if (bottom && rightCorner) return { ht: 17, cursor: 'nwse-resize' };
       if (left) return { ht: 10, cursor: 'ew-resize' };
-      if (right) return { ht: 11, cursor: 'ew-resize' };
       if (top) return { ht: 12, cursor: 'ns-resize' };
       if (bottom) return { ht: 15, cursor: 'ns-resize' };
       return null;
@@ -122,7 +148,7 @@ export function App() {
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mousedown', onMouseDown, true);
     };
-  }, []);
+  }, [isMaximized]);
 
   // Keyboard shortcut Ctrl+K / /
   useEffect(() => {
@@ -186,6 +212,10 @@ export function App() {
       });
     });
 
+    const unsubWindowState = bridge.onWindowState((s) => {
+      setIsMaximized(s.maximized);
+    });
+
     const unsub = bridge.onUninstallProgress((evt) => {
       setProgressMap((prev) => ({ ...prev, [evt.appId]: evt }));
       setActivePill(evt);
@@ -209,6 +239,7 @@ export function App() {
       unsub();
       unsubAppend();
       unsubPatch();
+      unsubWindowState();
       if (dismissTimerRef.current) window.clearTimeout(dismissTimerRef.current);
     };
   }, []);
@@ -222,7 +253,7 @@ export function App() {
         appName: app.name,
         stage: 'queued',
         progress: 6,
-        message: '准备开始后台卸载...',
+        message: '准备卸载...',
         freedBytes: 0,
         leftoverCount: 0
       }
@@ -261,7 +292,7 @@ export function App() {
       setActivePill({
         type: 'uninstall.progress',
         appId: snapshotId,
-        appName: res.snapshot?.appName ?? '快照还原',
+        appName: res.snapshot?.appName ?? '恢复记录',
         stage: res.ok ? 'completed' : 'failed',
         progress: res.ok ? 100 : 0,
         message: res.message,
@@ -279,10 +310,10 @@ export function App() {
       setActivePill({
         type: 'uninstall.progress',
         appId: snapshotId,
-        appName: '快照还原失败',
+        appName: '恢复失败',
         stage: 'failed',
         progress: 0,
-        message: err?.message ?? '还原过程中出现异常',
+        message: err?.message ?? '无法恢复该记录',
         freedBytes: 0,
         leftoverCount: 0
       });
@@ -300,10 +331,10 @@ export function App() {
       setActivePill({
         type: 'uninstall.progress',
         appId: 'snapshots-cleared',
-        appName: '清理记录已清空',
+        appName: '清理记录',
         stage: 'completed',
         progress: 100,
-        message: `已清除 ${res.clearedCount} 条清理记录与注册表备份`,
+        message: `已清空 ${res.clearedCount} 条记录`,
         freedBytes: 0,
         leftoverCount: 0
       });
@@ -337,6 +368,8 @@ export function App() {
   }, [apps, filter, search, sortBy]);
 
   const totalInstalledBytes = useMemo(() => apps.reduce((sum, a) => sum + (a.sizeBytes || 0), 0), [apps]);
+  const filteredBytes = useMemo(() => filteredApps.reduce((sum, a) => sum + (a.sizeBytes || 0), 0), [filteredApps]);
+  const isFiltered = search.trim().length > 0 || filter !== 'all';
   const displayedFreedBytes = useMemo(
     () => snapshots.filter((s) => !s.restored).reduce((sum, s) => sum + (s.freedBytes || 0), 0),
     [snapshots]
@@ -356,14 +389,13 @@ export function App() {
           if (e.detail === 2) bridge.maximize();
           else bridge.startDrag();
         }}
-        className="h-11 shrink-0 px-4 flex items-center justify-between border-b border-black/5 dark:border-white/6 select-none"
+        className="h-11 shrink-0 pl-4 pr-2 flex items-center justify-between border-b border-black/5 dark:border-white/6 select-none"
       >
         <div className="flex items-center gap-2.5">
           <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center shadow-xs">
             <Sparkles className="w-3.5 h-3.5 text-white" />
           </div>
           <span className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">CleanDrop</span>
-          <span className="text-[11px] text-[var(--text-muted)] hidden sm:inline">Win11 无感卸载</span>
         </div>
 
         <div className="flex items-center gap-1">
@@ -383,15 +415,15 @@ export function App() {
           <button
             onClick={loadAll}
             disabled={loading}
-            title="重新扫描应用"
+            title="刷新列表"
             className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer disabled:opacity-40"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
           <button
-            onClick={() => setIsDark((d) => !d)}
-            title="切换浅色/深色主题"
+            onClick={toggleTheme}
+            title={isDark ? '切换浅色' : '切换深色'}
             className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer mr-1"
           >
             {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
@@ -399,6 +431,7 @@ export function App() {
 
           <button
             onClick={() => bridge.minimize()}
+            title="最小化"
             className="w-8 h-7 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
             aria-label="最小化"
           >
@@ -406,13 +439,22 @@ export function App() {
           </button>
           <button
             onClick={() => bridge.maximize()}
+            title={isMaximized ? '向下还原' : '最大化'}
             className="w-8 h-7 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/6 dark:hover:bg-white/10 transition-colors cursor-pointer"
-            aria-label="最大化"
+            aria-label={isMaximized ? '向下还原' : '最大化'}
           >
-            <Square className="w-3 h-3" />
+            {isMaximized ? (
+              <svg className="w-3 h-3" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="1.5" y="3.5" width="7" height="7" rx="1" />
+                <path d="M3.5 3.5V2.5a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1" />
+              </svg>
+            ) : (
+              <Square className="w-3 h-3" />
+            )}
           </button>
           <button
             onClick={() => bridge.close()}
+            title="关闭"
             className="w-8 h-7 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500 hover:text-white transition-colors cursor-pointer"
             aria-label="关闭"
           >
@@ -428,8 +470,18 @@ export function App() {
             <h1 className="text-[20px] font-semibold tracking-tight text-[var(--text-primary)]">
               已安装应用
             </h1>
-            <p className="text-[12px] text-[var(--text-secondary)] mt-0.5">
-              共 {apps.length} 个应用 · 合计占用 {formatBytes(totalInstalledBytes)} · 点击卸载即刻后台静默清理并移入回收站
+            <p className="text-[12px] text-[var(--text-secondary)] mt-0.5 tabular-nums">
+              {isFiltered ? (
+                <>
+                  显示 {filteredApps.length} / {apps.length} 个应用
+                  {filteredBytes > 0 ? ` · ${formatBytes(filteredBytes)}` : ''}
+                </>
+              ) : (
+                <>
+                  共 {apps.length} 个应用
+                  {totalInstalledBytes > 0 ? ` · 共 ${formatBytes(totalInstalledBytes)}` : ''}
+                </>
+              )}
             </p>
           </div>
 
@@ -439,7 +491,7 @@ export function App() {
               <Sparkles className="w-3.5 h-3.5" />
             </div>
             <div>
-              <div className="text-[10.5px] text-[var(--text-muted)] leading-none">累计已释放空间</div>
+              <div className="text-[10.5px] text-[var(--text-muted)] leading-none">已释放空间</div>
               <AnimatedBytes
                 value={displayedFreedBytes}
                 className="text-[15px] font-bold text-[var(--text-primary)] tabular-nums leading-tight mt-0.5 block"
@@ -457,7 +509,7 @@ export function App() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索应用名称、发布者或路径... (Ctrl+K)"
+              placeholder="搜索应用..."
               className="w-full h-9 pl-9 pr-8 rounded-xl border border-[var(--card-border)] focus:border-sky-500/60 bg-[var(--card-bg)] focus:bg-[var(--card-bg-hover)] text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none transition-all"
             />
             {search && (
@@ -576,9 +628,9 @@ export function App() {
               <div className="w-12 h-12 rounded-2xl bg-[var(--surface-subtle)] flex items-center justify-center mb-3">
                 <Layers className="w-6 h-6 text-[var(--text-muted)]" />
               </div>
-              <p className="text-[14px] font-medium text-[var(--text-primary)]">没有匹配的应用</p>
+              <p className="text-[14px] font-medium text-[var(--text-primary)]">没找到相关应用</p>
               <p className="text-[12px] text-[var(--text-secondary)] mt-1">
-                试试清空搜索关键词或切换筛选条件
+                换个关键词试试
               </p>
             </div>
           ) : (

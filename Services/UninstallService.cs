@@ -44,7 +44,7 @@ public partial class UninstallService
         {
             AppScannerService.RefineInstallerType(app);
 
-            Emit("closing", 12, "正在停止关联后台进程...");
+            Emit("closing", 12, "正在关闭应用...");
             await TerminateAppProcessesAsync(app);
 
             bool usedDirectClean = forceClean;
@@ -52,41 +52,41 @@ public partial class UninstallService
             if (!forceClean && !interactiveFallback && app.Source != "Store" && !app.SilentSupported)
             {
                 // Do not bypass the native uninstaller silently — offer the user explicit Native vs Force Clean choice
-                Emit("needs_manual", 40, "该应用为自定义安装器，不支持无弹窗静默卸载，请选择“原版卸载”或“强力直清”");
+                Emit("needs_manual", 40, "不支持自动卸载，请选择“自带卸载”或“强制清理”");
                 return;
             }
             else if (!forceClean)
             {
                 Emit("uninstalling", 38, interactiveFallback
-                    ? "正在运行原生卸载器，完成后将自动清理残留..."
-                    : "正在隐藏桌面中静默卸载主程序...");
+                    ? "请按窗口提示完成卸载..."
+                    : "正在卸载...");
 
                 var (ok, needsManual, errorMsg) = await RunUninstallerAsync(app, interactiveFallback, ct);
 
                 if (needsManual)
                 {
-                    Emit("needs_manual", 40, errorMsg ?? "该卸载器不支持无弹窗静默卸载，可选择原版卸载或强力直清");
+                    Emit("needs_manual", 40, errorMsg ?? "自动卸载未完成，请选择“自带卸载”或“强制清理”");
                     return;
                 }
                 else if (!ok)
                 {
                     if (!interactiveFallback && app.Source != "Store")
                     {
-                        Emit("needs_manual", 40, errorMsg ?? "静默卸载未能完成，可选择原版卸载或强力直清");
+                        Emit("needs_manual", 40, errorMsg ?? "自动卸载未完成，请选择“自带卸载”或“强制清理”");
                         return;
                     }
-                    Emit("failed", 0, errorMsg ?? "后台卸载未能成功完成");
+                    Emit("failed", 0, errorMsg ?? "卸载未完成");
                     return;
                 }
             }
             else
             {
-                Emit("uninstalling", 38, "跳过原版卸载器，直接进入零弹窗强力清理...");
+                Emit("uninstalling", 38, "正在强制清理...");
                 await StopAndRemoveAppServicesAsync(app);
                 await TerminateAppProcessesAsync(app);
             }
 
-            Emit("scanning", 68, "正在深度扫描目录、快捷方式、自启动与注册表残留...");
+            Emit("scanning", 68, "正在扫描残留...");
             // Give installer / OS handles a brief moment to release locks
             await Task.Delay(450, ct);
 
@@ -100,7 +100,7 @@ public partial class UninstallService
             var includeInstallDir = usedDirectClean || app.Source != "Store";
             var leftovers = await Task.Run(() => _leftoverScanner.ScanLeftovers(app, includeInstallDir), ct);
 
-            Emit("cleaning", 86, $"发现 {leftovers.Count} 项残留，正在生成快照并移入回收站...");
+            Emit("cleaning", 86, leftovers.Count > 0 ? $"正在清理 {leftovers.Count} 项残留..." : "正在收尾...");
 
             // Avoid double-counting InstallLocation size when leftovers already include it
             string? normInstallDir = null;
@@ -115,7 +115,7 @@ public partial class UninstallService
 
             var snapshot = await _snapshotService.ExecuteCleanupWithSnapshotAsync(app, leftovers, baseFreed);
 
-            Emit("completed", 100, "卸载与深度清理完成", snapshot.FreedBytes, leftovers.Count, snapshot.Id);
+            Emit("completed", 100, "卸载完成", snapshot.FreedBytes, leftovers.Count, snapshot.Id);
         }
         catch (OperationCanceledException)
         {

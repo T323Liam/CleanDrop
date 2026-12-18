@@ -36,6 +36,12 @@ function pickGradient(name: string): string {
   return AVATAR_GRADIENTS[Math.abs(hash) % AVATAR_GRADIENTS.length];
 }
 
+const LEFTOVER_KIND_LABEL: Record<LeftoverItem['kind'], string> = {
+  Directory: '目录',
+  File: '文件',
+  Registry: '注册表'
+};
+
 export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
   const [expanded, setExpanded] = useState(false);
   const [leftovers, setLeftovers] = useState<LeftoverItem[] | null>(null);
@@ -45,6 +51,8 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
   const stage = progressEvent?.stage;
   const isBusy = stage === 'queued' || stage === 'closing' || stage === 'uninstalling' || stage === 'scanning' || stage === 'cleaning';
   const needsManual = stage === 'needs_manual';
+  const isFailed = stage === 'failed';
+  const showInlineMessage = (isBusy || needsManual || isFailed) && Boolean(progressEvent?.message);
 
   useEffect(() => {
     if (!confirmingUninstall) return;
@@ -114,34 +122,41 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
 
         {/* Metadata */}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate max-w-[340px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate min-w-0" title={app.name}>
               {app.name}
             </span>
             {app.version && (
-              <span className="text-[11px] px-1.5 py-0.5 rounded-md bg-[var(--surface-subtle)] text-[var(--text-secondary)] font-mono">
-                v{app.version}
+              <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded-md bg-[var(--surface-subtle)] text-[var(--text-secondary)] font-mono">
+                {app.version}
               </span>
             )}
             {app.source === 'Store' && (
-              <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 font-medium">
-                商店应用
+              <span className="shrink-0 text-[10.5px] px-1.5 py-0.5 rounded-md bg-indigo-500/12 text-indigo-600 dark:text-indigo-300 font-medium">
+                商店
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--text-secondary)] mt-0.5 truncate">
-            <span className="truncate max-w-[240px]">{app.publisher || '未知发布者'}</span>
-            {app.installDate && (
+          <div className="flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)] mt-0.5 min-w-0">
+            {showInlineMessage ? (
+              <span
+                className={`truncate font-medium ${
+                  isFailed
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : needsManual
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-sky-600 dark:text-sky-400'
+                }`}
+                title={progressEvent?.message}
+              >
+                {progressEvent?.message}
+              </span>
+            ) : (
               <>
-                <span className="opacity-35">·</span>
-                <span>安装于 {app.installDate}</span>
-              </>
-            )}
-            {isBusy && progressEvent?.message && (
-              <>
-                <span className="opacity-35">·</span>
-                <span className="text-sky-600 dark:text-sky-400 font-medium">{progressEvent.message}</span>
+                {app.publisher && <span className="truncate max-w-[260px]">{app.publisher}</span>}
+                {app.publisher && app.installDate && <span className="opacity-35 shrink-0">·</span>}
+                {app.installDate && <span className="shrink-0 tabular-nums">{app.installDate}</span>}
               </>
             )}
           </div>
@@ -149,10 +164,9 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
 
         {/* Size */}
         <div className="text-right shrink-0 w-20 hidden sm:block">
-          <div className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums">
+          <div className="text-[13px] font-medium text-[var(--text-secondary)] tabular-nums">
             {formatBytes(app.sizeBytes)}
           </div>
-          <div className="text-[10.5px] text-[var(--text-muted)]">占用空间</div>
         </div>
 
         {/* Actions */}
@@ -164,14 +178,14 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                原版卸载
+                自带卸载
               </button>
               <button
                 onClick={() => onUninstall(app, { forceClean: true })}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-rose-500 hover:bg-rose-600 text-white shadow-xs transition-colors cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5" />
-                强力直清
+                强制清理
               </button>
             </div>
           ) : (
@@ -187,7 +201,7 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
                 }
               }}
               onBlur={() => setConfirmingUninstall(false)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all cursor-pointer ${
+              className={`min-w-[88px] justify-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all cursor-pointer ${
                 isBusy
                   ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400 cursor-wait'
                   : confirmingUninstall
@@ -198,7 +212,7 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
               {isBusy ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  清理中
+                  卸载中
                 </>
               ) : confirmingUninstall ? (
                 <>
@@ -216,7 +230,7 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
 
           <button
             onClick={handleToggleExpand}
-            title="查看安装目录与预计残留"
+            title="查看详情"
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
           >
             <motion.div animate={{ rotate: expanded ? 180 : 0 }} transition={{ duration: 0.2 }}>
@@ -236,11 +250,11 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
             transition={{ duration: 0.22, ease: [0.32, 0.72, 0, 1] }}
             className="overflow-hidden"
           >
-            <div className="px-4 pb-3.5 pt-2 border-t border-black/5 dark:border-white/6 text-[11.5px] text-[var(--text-secondary)] space-y-2">
+            <div className="px-4 pb-3.5 pt-2.5 border-t border-black/5 dark:border-white/6 text-[11.5px] text-[var(--text-secondary)] space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="truncate">
-                  <span className="text-[var(--text-muted)] mr-1.5">安装位置:</span>
-                  <span className="font-mono text-[11px]">{app.installLocation || '未登记'}</span>
+                <div className="truncate min-w-0">
+                  <span className="text-[var(--text-muted)] mr-1.5">安装目录</span>
+                  <span className="font-mono text-[11px] select-text cursor-text">{app.installLocation || '未知'}</span>
                 </div>
                 {app.installLocation && (
                   <button
@@ -254,30 +268,37 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
               </div>
 
               <div>
-                <div className="flex items-center gap-1.5 text-[var(--text-muted)] mb-1">
-                  <Sparkles className="w-3.5 h-3.5 text-sky-500" />
-                  <span>卸载后将自动扫描并移入回收站/快照的关联残留：</span>
+                <div className="flex items-center gap-1.5 text-[var(--text-muted)] mb-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>
+                    关联残留
+                    {leftovers && leftovers.length > 0 ? `（${leftovers.length} 项）` : ''}
+                  </span>
                 </div>
                 {loadingLeftovers ? (
                   <div className="flex items-center gap-1.5 text-[var(--text-muted)] py-1">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> 正在扫描关联路径与注册表...
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> 扫描中...
                   </div>
                 ) : leftovers && leftovers.length > 0 ? (
-                  <div className="max-h-28 overflow-y-auto space-y-1 pl-1">
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
                     {leftovers.map((item, idx) => (
-                      <div key={idx} className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
-                        <span className="truncate">
-                          <span className="inline-block w-14 text-[var(--text-muted)]">[{item.kind}]</span>
-                          {item.path}
-                        </span>
+                      <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="shrink-0 px-1.5 py-0.5 rounded bg-[var(--surface-subtle)] text-[var(--text-muted)] text-[10px] font-medium">
+                            {LEFTOVER_KIND_LABEL[item.kind] ?? item.kind}
+                          </span>
+                          <span className="truncate font-mono select-text cursor-text" title={item.path}>
+                            {item.path}
+                          </span>
+                        </div>
                         {item.sizeBytes > 0 && (
-                          <span className="shrink-0 text-[var(--text-muted)]">{formatBytes(item.sizeBytes)}</span>
+                          <span className="shrink-0 text-[var(--text-muted)] tabular-nums">{formatBytes(item.sizeBytes)}</span>
                         )}
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[var(--text-muted)] pl-1">暂无额外外部残留项</div>
+                  <div className="text-[var(--text-muted)] pl-1">无其他残留</div>
                 )}
               </div>
             </div>

@@ -114,7 +114,7 @@ public class SnapshotService
         int totalItems = target.RecycledPaths.Count + target.RegistryBackupFiles.Count;
         if (totalItems > 0 && restoredFiles == 0 && restoredReg == 0)
         {
-            return (false, "未能还原任何项目（文件可能已从回收站清空或目标路径已存在）", target);
+            return (false, "无法恢复（回收站中可能已清空）", target);
         }
 
         CleanupSnapshot updatedTarget = target;
@@ -134,7 +134,7 @@ public class SnapshotService
             }
         }
 
-        var msg = $"已还原 {restoredFiles} 项文件/目录，{restoredReg} 项注册表快照";
+        var msg = $"已恢复 {restoredFiles} 个文件、{restoredReg} 项注册表";
         return (true, msg, updatedTarget);
     }
 

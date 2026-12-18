@@ -1,5 +1,6 @@
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { History, RotateCcw, Check, X, FolderArchive, Database, Trash2 } from 'lucide-react';
+import { History, RotateCcw, Check, X, FolderArchive, Database, Trash2, ChevronDown } from 'lucide-react';
 import type { CleanupSnapshot } from '../types';
 import { formatBytes } from '../bridge';
 
@@ -22,6 +23,22 @@ export function SnapshotDrawer({
   onRestore,
   onClearAll
 }: SnapshotDrawerProps) {
+  const [confirmingClear, setConfirmingClear] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!confirmingClear) return;
+    const timer = window.setTimeout(() => setConfirmingClear(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmingClear]);
+
+  useEffect(() => {
+    if (!open) {
+      setConfirmingClear(false);
+      setExpandedId(null);
+    }
+  }, [open]);
+
   return (
     <AnimatePresence>
       {open && (
@@ -46,9 +63,9 @@ export function SnapshotDrawer({
                   <History className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">清理记录与快照还原</h2>
+                  <h2 className="text-[14px] font-semibold text-[var(--text-primary)] truncate">清理记录</h2>
                   <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                    残留文件在回收站，注册表已保存 .reg 备份
+                    误删的残留可在这里恢复
                   </p>
                 </div>
               </div>
@@ -57,16 +74,29 @@ export function SnapshotDrawer({
                   <button
                     type="button"
                     disabled={clearing || restoringId !== null}
-                    onClick={onClearAll}
-                    title="清空全部清理记录与 .reg 快照（不影响回收站文件）"
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/18 transition-colors cursor-pointer disabled:opacity-50"
+                    onClick={() => {
+                      if (confirmingClear) {
+                        setConfirmingClear(false);
+                        onClearAll();
+                      } else {
+                        setConfirmingClear(true);
+                      }
+                    }}
+                    onBlur={() => setConfirmingClear(false)}
+                    title="清空全部记录（不影响回收站文件）"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                      confirmingClear
+                        ? 'bg-rose-500 hover:bg-rose-600 text-white'
+                        : 'text-rose-600 dark:text-rose-400 bg-rose-500/10 hover:bg-rose-500/18'
+                    }`}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>{clearing ? '清空中...' : '一键清除'}</span>
+                    <span>{clearing ? '清空中...' : confirmingClear ? '确认清空' : '清空记录'}</span>
                   </button>
                 )}
                 <button
                   onClick={onClose}
+                  title="关闭"
                   className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   <X className="w-4 h-4" />
@@ -78,56 +108,90 @@ export function SnapshotDrawer({
               {snapshots.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-center px-6 py-16">
                   <History className="w-10 h-10 text-[var(--text-muted)] mb-3 opacity-50" />
-                  <p className="text-[13px] font-medium text-[var(--text-secondary)]">暂无清理记录</p>
+                  <p className="text-[13px] font-medium text-[var(--text-secondary)]">还没有清理记录</p>
                   <p className="text-[12px] text-[var(--text-muted)] mt-1">
-                    卸载应用后，被清理的残留文件与注册表快照会自动出现在这里
+                    卸载软件后会自动记录在这里
                   </p>
                 </div>
               ) : (
-                snapshots.map((snap) => (
-                  <div
-                    key={snap.id}
-                    className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 transition-colors"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
-                          {snap.appName}
+                snapshots.map((snap) => {
+                  const hasDetails = snap.recycledPaths.length > 0 || snap.registryKeysRemoved.length > 0;
+                  const isExpanded = expandedId === snap.id;
+                  return (
+                    <div
+                      key={snap.id}
+                      className="rounded-xl border border-[var(--card-border)] bg-[var(--card-bg)] p-3.5 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                            {snap.appName}
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                            {snap.timestamp}
+                            {snap.freedBytes > 0 ? ` · ${formatBytes(snap.freedBytes)}` : ''}
+                          </div>
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                          {snap.timestamp} · 释放 {formatBytes(snap.freedBytes)}
-                        </div>
+
+                        {snap.restored ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0">
+                            <Check className="w-3 h-3" />
+                            已恢复
+                          </span>
+                        ) : (
+                          <button
+                            disabled={restoringId === snap.id}
+                            onClick={() => onRestore(snap.id)}
+                            className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <RotateCcw className={`w-3 h-3 ${restoringId === snap.id ? 'animate-spin' : ''}`} />
+                            {restoringId === snap.id ? '恢复中...' : '恢复'}
+                          </button>
+                        )}
                       </div>
 
-                      {snap.restored ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 shrink-0">
-                          <Check className="w-3 h-3" />
-                          已还原
-                        </span>
-                      ) : (
-                        <button
-                          disabled={restoringId === snap.id}
-                          onClick={() => onRestore(snap.id)}
-                          className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium bg-sky-500/12 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 transition-colors cursor-pointer disabled:opacity-50"
-                        >
-                          <RotateCcw className={`w-3 h-3 ${restoringId === snap.id ? 'animate-spin' : ''}`} />
-                          {restoringId === snap.id ? '还原中...' : '一键还原'}
-                        </button>
+                      <div className="flex items-center justify-between gap-3 mt-2.5 pt-2 border-t border-black/5 dark:border-white/5 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex items-center gap-3">
+                          <span className="inline-flex items-center gap-1">
+                            <FolderArchive className="w-3.5 h-3.5 opacity-70" />
+                            {snap.recycledPaths.length} 个文件
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Database className="w-3.5 h-3.5 opacity-70" />
+                            {snap.registryKeysRemoved.length} 项注册表
+                          </span>
+                        </div>
+                        {hasDetails && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedId(isExpanded ? null : snap.id)}
+                            className="inline-flex items-center gap-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                          >
+                            <span>明细</span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform duration-150 ${isExpanded ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+                        )}
+                      </div>
+
+                      {isExpanded && hasDetails && (
+                        <div className="mt-2 pt-2 border-t border-black/5 dark:border-white/5 max-h-36 overflow-y-auto space-y-1 text-[10.5px] font-mono text-[var(--text-secondary)]">
+                          {snap.recycledPaths.map((p, idx) => (
+                            <div key={`f-${idx}`} className="truncate select-text cursor-text" title={p}>
+                              {p}
+                            </div>
+                          ))}
+                          {snap.registryKeysRemoved.map((r, idx) => (
+                            <div key={`r-${idx}`} className="truncate select-text cursor-text text-[var(--text-muted)]" title={r}>
+                              {r}
+                            </div>
+                          ))}
+                        </div>
                       )}
                     </div>
-
-                    <div className="flex items-center gap-3 mt-2.5 pt-2 border-t border-black/5 dark:border-white/5 text-[11px] text-[var(--text-secondary)]">
-                      <span className="inline-flex items-center gap-1">
-                        <FolderArchive className="w-3.5 h-3.5 opacity-70" />
-                        {snap.recycledPaths.length} 项文件/目录
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Database className="w-3.5 h-3.5 opacity-70" />
-                        {snap.registryKeysRemoved.length} 项注册表
-                      </span>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </motion.aside>

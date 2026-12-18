@@ -25,12 +25,14 @@ export interface AppPatchItem {
 }
 type AppsAppendListener = (apps: InstalledApp[]) => void;
 type AppsPatchListener = (patches: AppPatchItem[]) => void;
+type WindowStateListener = (state: { maximized: boolean }) => void;
 
 class NativeBridge {
   private pending = new Map<string, PendingRequest>();
   private progressListeners = new Set<ProgressListener>();
   private appsAppendListeners = new Set<AppsAppendListener>();
   private appsPatchListeners = new Set<AppsPatchListener>();
+  private windowStateListeners = new Set<WindowStateListener>();
   private reqCounter = 0;
   private initialized = false;
 
@@ -80,6 +82,13 @@ class NativeBridge {
         for (const listener of this.appsPatchListeners) {
           listener(msg.patches as AppPatchItem[]);
         }
+        return;
+      }
+
+      if (msg.type === 'window.state') {
+        for (const listener of this.windowStateListeners) {
+          listener({ maximized: Boolean(msg.maximized) });
+        }
       }
     });
   }
@@ -101,6 +110,11 @@ class NativeBridge {
   public onAppsPatch(listener: AppsPatchListener): () => void {
     this.appsPatchListeners.add(listener);
     return () => this.appsPatchListeners.delete(listener);
+  }
+
+  public onWindowState(listener: WindowStateListener): () => void {
+    this.windowStateListeners.add(listener);
+    return () => this.windowStateListeners.delete(listener);
   }
 
   private send(action: string, payload?: Record<string, unknown>) {
@@ -192,7 +206,7 @@ class NativeBridge {
 export const bridge = new NativeBridge();
 
 export function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return '未知';
+  if (!bytes || bytes <= 0) return '—';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let idx = 0;
   let val = bytes;

@@ -63,12 +63,16 @@ public class WebMessageBridge : IDisposable
             switch (action)
             {
                 case "ui.ready":
-                    _window.Dispatcher.Invoke(() =>
+                {
+                    bool maximized = _window.Dispatcher.Invoke(() =>
                     {
                         if (_window is MainWindow mw)
                             mw.RevealWebView();
+                        return _window.WindowState == WindowState.Maximized;
                     });
+                    NotifyWindowState(maximized);
                     break;
+                }
 
                 case "window.minimize":
                     _window.Dispatcher.Invoke(() => _window.WindowState = WindowState.Minimized);
@@ -257,6 +261,15 @@ public class WebMessageBridge : IDisposable
                 message = ex.Message
             });
         }
+    }
+
+    public void NotifyWindowState(bool maximized)
+    {
+        PostEvent(new
+        {
+            type = "window.state",
+            maximized
+        });
     }
 
     public void Dispose()

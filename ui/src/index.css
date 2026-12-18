@@ -10,10 +10,8 @@
     --card-border-hover: rgba(15, 23, 42, 0.13);
     --text-primary: #0f172a;
     --text-secondary: #475569;
-    --text-muted: #94a3b8;
+    --text-muted: #64748b;
     --surface-subtle: rgba(15, 23, 42, 0.045);
-    --accent: #0067c0;
-    --accent-soft: rgba(0, 103, 192, 0.10);
   }
 
   .dark {
@@ -23,11 +21,9 @@
     --card-border: rgba(255, 255, 255, 0.075);
     --card-border-hover: rgba(255, 255, 255, 0.16);
     --text-primary: #f1f5f9;
-    --text-secondary: #94a3b8;
-    --text-muted: #64748b;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
     --surface-subtle: rgba(255, 255, 255, 0.06);
-    --accent: #4cc2ff;
-    --accent-soft: rgba(76, 194, 255, 0.14);
   }
 
   html, body, #root {

@@ -9,6 +9,7 @@ using CleanDrop.Bridge;
 using CleanDrop.Models;
 using CleanDrop.Services;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Win32;
 
 namespace CleanDrop;
 
@@ -97,8 +98,32 @@ public partial class MainWindow : Window
         _initialScanTask = Task.Run(() => _appScanner.ScanDesktopFast());
 
         InitializeComponent();
+        ApplySplashTheme(IsSystemDarkTheme());
         StateChanged += MainWindow_StateChanged;
         Closed += (_, _) => _bridge?.Dispose();
+    }
+
+    private static bool IsSystemDarkTheme()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            if (key?.GetValue("AppsUseLightTheme") is int val)
+                return val == 0;
+        }
+        catch { }
+        return false;
+    }
+
+    private void ApplySplashTheme(bool isDark)
+    {
+        SplashTitle.Foreground = new SolidColorBrush(
+            isDark ? Color.FromRgb(0xF1, 0xF5, 0xF9) : Color.FromRgb(0x0F, 0x17, 0x2A));
+        SplashSubtitle.Foreground = new SolidColorBrush(
+            isDark ? Color.FromRgb(0x94, 0xA3, 0xB8) : Color.FromRgb(0x64, 0x74, 0x8B));
+        SplashTrack.Background = new SolidColorBrush(
+            isDark ? Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x14, 0x0F, 0x17, 0x2A));
     }
 
     private void RootGrid_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -126,11 +151,12 @@ public partial class MainWindow : Window
         SetWindowPos(helper.Handle, IntPtr.Zero, 0, 0, 0, 0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 
-        ApplyWin11Backdrop(helper.Handle, isDark: false);
+        ApplyWin11Backdrop(helper.Handle, isDark: IsSystemDarkTheme());
     }
 
     private void ApplyWin11Backdrop(IntPtr hwnd, bool isDark)
     {
+        ApplySplashTheme(isDark);
         RootGrid.Background = new SolidColorBrush(
             isDark
                 ? Color.FromArgb(0xAD, 0x16, 0x18, 0x1D)
@@ -154,7 +180,8 @@ public partial class MainWindow : Window
 
     private void MainWindow_StateChanged(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Maximized)
+        bool maximized = WindowState == WindowState.Maximized;
+        if (maximized)
         {
             Padding = new Thickness(7);
             WebView.Margin = new Thickness(0);
@@ -164,6 +191,7 @@ public partial class MainWindow : Window
             Padding = new Thickness(0);
             WebView.Margin = new Thickness(5);
         }
+        _bridge?.NotifyWindowState(maximized);
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)

@@ -15,19 +15,18 @@ export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPill
     <AnimatePresence>
       {event && (
         <motion.div
-          key={`${event.appId}-${event.stage}`}
+          key="status-pill"
           initial={{ opacity: 0, y: 24, scale: 0.94 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 18, scale: 0.95 }}
           transition={{ type: 'spring', stiffness: 420, damping: 32 }}
           className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-lg w-[calc(100%-2rem)]"
         >
-          <div className="relative overflow-hidden rounded-2xl border border-black/10 dark:border-white/15 bg-white/88 dark:bg-zinc-900/88 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.16)] px-4 py-3 flex items-center gap-3">
+          <div className="relative overflow-hidden rounded-2xl border border-black/10 dark:border-white/15 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-2xl shadow-[0_12px_40px_rgba(0,0,0,0.16)] px-4 py-3 flex items-center gap-3">
             {/* Subtle progress bar */}
             {event.progress > 0 && event.stage !== 'completed' && event.stage !== 'failed' && (
               <motion.div
                 className="absolute bottom-0 left-0 h-[2.5px] bg-sky-500"
-                initial={{ width: '0%' }}
                 animate={{ width: `${event.progress}%` }}
                 transition={{ ease: 'easeOut', duration: 0.35 }}
               />
@@ -63,7 +62,9 @@ export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPill
               </div>
               <p className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
                 {event.stage === 'completed' && event.snapshotId
-                  ? `已静默卸载并清理 ${event.leftoverCount} 项残留（已移入回收站与快照）`
+                  ? event.leftoverCount > 0
+                    ? `已卸载，清理了 ${event.leftoverCount} 项残留`
+                    : '已卸载完成'
                   : event.message}
               </p>
             </div>
@@ -75,7 +76,7 @@ export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPill
                 className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
               >
                 <RotateCcw className={`w-3.5 h-3.5 ${restoringId === event.snapshotId ? 'animate-spin' : ''}`} />
-                {restoringId === event.snapshotId ? '还原中...' : '撤销残留'}
+                {restoringId === event.snapshotId ? '恢复中...' : '撤销'}
               </button>
             )}
 
