@@ -194,10 +194,6 @@ class NativeBridge {
     return res.snapshots;
   }
 
-  public async restoreSnapshot(snapshotId: string): Promise<{ ok: boolean; message: string; snapshot?: CleanupSnapshot }> {
-    return await this.request('snapshots.restore', { snapshotId }, 180000);
-  }
-
   public async clearSnapshots(): Promise<{ clearedCount: number }> {
     return await this.request('snapshots.clear');
   }

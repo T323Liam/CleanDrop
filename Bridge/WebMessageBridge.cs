@@ -233,14 +233,6 @@ public class WebMessageBridge : IDisposable
                     break;
                 }
 
-                case "snapshots.restore":
-                {
-                    var snapId = payload.TryGetProperty("snapshotId", out var sProp) ? sProp.GetString() ?? "" : "";
-                    var (ok, message, snapshot) = await _snapshotService.RestoreSnapshotAsync(snapId);
-                    PostResponse(requestId, ok, new { ok, message, error = ok ? null : message, snapshot });
-                    break;
-                }
-
                 case "snapshots.clear":
                 {
                     var clearedCount = await Task.Run(() => _snapshotService.ClearAllSnapshots());

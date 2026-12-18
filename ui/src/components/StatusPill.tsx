@@ -1,16 +1,14 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { CheckCircle2, Loader2, RotateCcw, Sparkles, AlertTriangle, X } from 'lucide-react';
+import { CheckCircle2, Loader2, Sparkles, AlertTriangle, X } from 'lucide-react';
 import type { UninstallProgressEvent } from '../types';
 import { formatBytes } from '../bridge';
 
 interface StatusPillProps {
   event: UninstallProgressEvent | null;
-  restoringId?: string | null;
-  onUndo: (snapshotId: string) => void;
   onDismiss: () => void;
 }
 
-export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPillProps) {
+export function StatusPill({ event, onDismiss }: StatusPillProps) {
   return (
     <AnimatePresence>
       {event && (
@@ -63,22 +61,11 @@ export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPill
               <p className="text-[12px] text-[var(--text-secondary)] truncate mt-0.5">
                 {event.stage === 'completed' && event.snapshotId
                   ? event.leftoverCount > 0
-                    ? `已卸载，清理了 ${event.leftoverCount} 项残留`
+                    ? `已卸载，并清除 ${event.leftoverCount} 项残留`
                     : '已卸载完成'
                   : event.message}
               </p>
             </div>
-
-            {event.stage === 'completed' && event.snapshotId && (
-              <button
-                disabled={restoringId === event.snapshotId}
-                onClick={() => onUndo(event.snapshotId!)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <RotateCcw className={`w-3.5 h-3.5 ${restoringId === event.snapshotId ? 'animate-spin' : ''}`} />
-                {restoringId === event.snapshotId ? '恢复中...' : '撤销'}
-              </button>
-            )}
 
             {(event.stage === 'completed' || event.stage === 'failed' || event.stage === 'needs_manual') && (
               <button

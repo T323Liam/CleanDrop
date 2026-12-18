@@ -56,7 +56,6 @@ export function App() {
 
   const [snapshots, setSnapshots] = useState<CleanupSnapshot[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [clearingSnapshots, setClearingSnapshots] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
 
@@ -278,50 +277,6 @@ export function App() {
     }
   };
 
-  const handleRestoreSnapshot = async (snapshotId: string) => {
-    if (restoringId) return;
-    setRestoringId(snapshotId);
-    try {
-      const res = await bridge.restoreSnapshot(snapshotId);
-      const updated = await bridge.listSnapshots();
-      setSnapshots(updated);
-      if (dismissTimerRef.current) {
-        window.clearTimeout(dismissTimerRef.current);
-        dismissTimerRef.current = null;
-      }
-      setActivePill({
-        type: 'uninstall.progress',
-        appId: snapshotId,
-        appName: res.snapshot?.appName ?? '恢复记录',
-        stage: res.ok ? 'completed' : 'failed',
-        progress: res.ok ? 100 : 0,
-        message: res.message,
-        freedBytes: 0,
-        leftoverCount: 0
-      });
-      dismissTimerRef.current = window.setTimeout(() => {
-        setActivePill((curr) => (curr?.appId === snapshotId ? null : curr));
-      }, 5000);
-    } catch (err: any) {
-      if (dismissTimerRef.current) {
-        window.clearTimeout(dismissTimerRef.current);
-        dismissTimerRef.current = null;
-      }
-      setActivePill({
-        type: 'uninstall.progress',
-        appId: snapshotId,
-        appName: '恢复失败',
-        stage: 'failed',
-        progress: 0,
-        message: err?.message ?? '无法恢复该记录',
-        freedBytes: 0,
-        leftoverCount: 0
-      });
-    } finally {
-      setRestoringId(null);
-    }
-  };
-
   const handleClearSnapshots = async () => {
     if (clearingSnapshots || snapshots.length === 0) return;
     setClearingSnapshots(true);
@@ -331,7 +286,7 @@ export function App() {
       setActivePill({
         type: 'uninstall.progress',
         appId: 'snapshots-cleared',
-        appName: '清理记录',
+        appName: '卸载记录',
         stage: 'completed',
         progress: 100,
         message: `已清空 ${res.clearedCount} 条记录`,
@@ -371,7 +326,7 @@ export function App() {
   const filteredBytes = useMemo(() => filteredApps.reduce((sum, a) => sum + (a.sizeBytes || 0), 0), [filteredApps]);
   const isFiltered = search.trim().length > 0 || filter !== 'all';
   const displayedFreedBytes = useMemo(
-    () => snapshots.filter((s) => !s.restored).reduce((sum, s) => sum + (s.freedBytes || 0), 0),
+    () => snapshots.reduce((sum, s) => sum + (s.freedBytes || 0), 0),
     [snapshots]
   );
 
@@ -404,10 +359,10 @@ export function App() {
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
           >
             <History className="w-3.5 h-3.5" />
-            <span>清理记录</span>
-            {snapshots.filter((s) => !s.restored).length > 0 && (
+            <span>卸载记录</span>
+            {snapshots.length > 0 && (
               <span className="px-1.5 py-0.2 rounded-full text-[10.5px] bg-sky-500/15 text-sky-600 dark:text-sky-300 font-semibold">
-                {snapshots.filter((s) => !s.restored).length}
+                {snapshots.length}
               </span>
             )}
           </button>
@@ -651,19 +606,15 @@ export function App() {
       {/* Floating Status Pill */}
       <StatusPill
         event={activePill}
-        restoringId={restoringId}
-        onUndo={handleRestoreSnapshot}
         onDismiss={() => setActivePill(null)}
       />
 
-      {/* Snapshots & Restore Drawer */}
+      {/* Uninstall History Drawer */}
       <SnapshotDrawer
         open={drawerOpen}
         snapshots={snapshots}
-        restoringId={restoringId}
         clearing={clearingSnapshots}
         onClose={() => setDrawerOpen(false)}
-        onRestore={handleRestoreSnapshot}
         onClearAll={handleClearSnapshots}
       />
     </div>

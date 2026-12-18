@@ -1,8 +1,4 @@
-using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Security.Principal;
-using System.Text;
 using System.Text.Json;
 using CleanDrop.Models;
 using Microsoft.Win32;
@@ -41,101 +37,42 @@ public class SnapshotService
         }
     }
 
-    public async Task<CleanupSnapshot> ExecuteCleanupWithSnapshotAsync(
+    public Task<CleanupSnapshot> ExecuteCleanupWithSnapshotAsync(
         InstalledApp app,
         List<LeftoverItem> leftovers,
         long extraFreedBytes)
     {
-        var snapshot = new CleanupSnapshot
+        return Task.Run(() =>
         {
-            AppName = app.Name,
-            Publisher = app.Publisher,
-            FreedBytes = extraFreedBytes
-        };
-
-        var snapDir = Path.Combine(_snapshotsRoot, snapshot.Id);
-        Directory.CreateDirectory(snapDir);
-
-        int regIndex = 0;
-
-        foreach (var item in leftovers)
-        {
-            if (item.Kind == "Registry")
+            var record = new CleanupSnapshot
             {
-                var backupFile = Path.Combine(snapDir, $"reg_{regIndex++}.reg");
-                if (await ExportRegistryKeyAsync(item.Path, backupFile))
+                AppName = app.Name,
+                Publisher = app.Publisher,
+                FreedBytes = extraFreedBytes
+            };
+
+            foreach (var item in leftovers)
+            {
+                if (item.Kind == "Registry")
                 {
-                    snapshot.RegistryBackupFiles.Add(backupFile);
                     if (DeleteRegistryKey(item.Path))
                     {
-                        snapshot.RegistryKeysRemoved.Add(item.Path);
+                        record.RegistryKeysRemoved.Add(item.Path);
+                    }
+                }
+                else if (item.Kind is "File" or "Directory")
+                {
+                    if (DeletePathPermanently(item.Path))
+                    {
+                        record.RecycledPaths.Add(item.Path);
+                        record.FreedBytes += item.SizeBytes;
                     }
                 }
             }
-            else if (item.Kind is "File" or "Directory")
-            {
-                if (MoveToRecycleBin(item.Path))
-                {
-                    snapshot.RecycledPaths.Add(item.Path);
-                    snapshot.FreedBytes += item.SizeBytes;
-                }
-            }
-        }
 
-        SaveSnapshot(snapshot);
-        return snapshot;
-    }
-
-    public async Task<(bool Success, string Message, CleanupSnapshot? Snapshot)> RestoreSnapshotAsync(string snapshotId)
-    {
-        var list = GetSnapshots();
-        var target = list.FirstOrDefault(s => s.Id == snapshotId);
-        if (target == null)
-            return (false, "未找到对应的清理记录", null);
-
-        if (target.Restored)
-            return (true, "该记录已还原过", target);
-
-        int restoredReg = 0;
-        foreach (var regFile in target.RegistryBackupFiles)
-        {
-            if (File.Exists(regFile) && await ImportRegistryFileAsync(regFile))
-            {
-                restoredReg++;
-            }
-        }
-
-        int restoredFiles = 0;
-        if (target.RecycledPaths.Count > 0)
-        {
-            restoredFiles = await RestoreFromRecycleBinAsync(target.RecycledPaths);
-        }
-
-        int totalItems = target.RecycledPaths.Count + target.RegistryBackupFiles.Count;
-        if (totalItems > 0 && restoredFiles == 0 && restoredReg == 0)
-        {
-            return (false, "无法恢复（回收站中可能已清空）", target);
-        }
-
-        CleanupSnapshot updatedTarget = target;
-        lock (_lock)
-        {
-            var latestList = GetSnapshots();
-            var latestTarget = latestList.FirstOrDefault(s => s.Id == snapshotId);
-            if (latestTarget != null)
-            {
-                latestTarget.Restored = true;
-                updatedTarget = latestTarget;
-                SaveAllSnapshots(latestList);
-            }
-            else
-            {
-                target.Restored = true;
-            }
-        }
-
-        var msg = $"已恢复 {restoredFiles} 个文件、{restoredReg} 项注册表";
-        return (true, msg, updatedTarget);
+            SaveSnapshot(record);
+            return record;
+        });
     }
 
     public int ClearAllSnapshots()
@@ -145,6 +82,7 @@ public class SnapshotService
             var existing = GetSnapshots();
             int count = existing.Count;
 
+            // Also clean up any legacy backup subdirectories from earlier versions
             try
             {
                 if (Directory.Exists(_snapshotsRoot))
@@ -164,30 +102,15 @@ public class SnapshotService
 
     private void SaveSnapshot(CleanupSnapshot snapshot)
     {
-        List<string>? evictedIds = null;
         lock (_lock)
         {
             var list = GetSnapshots();
             list.Insert(0, snapshot);
-            if (list.Count > 50)
+            if (list.Count > 100)
             {
-                evictedIds = list.Skip(50).Select(s => s.Id).ToList();
-                list = list.Take(50).ToList();
+                list = list.Take(100).ToList();
             }
             SaveAllSnapshots(list);
-        }
-
-        if (evictedIds != null)
-        {
-            foreach (var id in evictedIds)
-            {
-                try
-                {
-                    var dir = Path.Combine(_snapshotsRoot, id);
-                    if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-                }
-                catch { }
-            }
         }
     }
 
@@ -197,89 +120,6 @@ public class SnapshotService
         {
             var json = JsonSerializer.Serialize(list, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(_indexFile, json);
-        }
-    }
-
-    private static bool IsSafeRegArgument(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        foreach (var ch in value)
-        {
-            if (ch == '"' || char.IsControl(ch)) return false;
-        }
-        return true;
-    }
-
-    private static async Task<bool> ExportRegistryKeyAsync(string fullRegPath, string outputFile)
-    {
-        var cleanRegPath = fullRegPath.Trim().TrimEnd('\\');
-        if (!IsSafeRegArgument(cleanRegPath) || !IsSafeRegArgument(outputFile))
-            return false;
-
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "reg.exe",
-                Arguments = $"export \"{cleanRegPath}\" \"{outputFile}\" /y",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            try
-            {
-                await proc.WaitForExitAsync(cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                proc.KillTree();
-                return false;
-            }
-            return proc.ExitCode == 0 && File.Exists(outputFile);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static async Task<bool> ImportRegistryFileAsync(string regFile)
-    {
-        if (!IsSafeRegArgument(regFile) || !File.Exists(regFile))
-            return false;
-
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "reg.exe",
-                Arguments = $"import \"{regFile}\"",
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden
-            };
-            using var proc = Process.Start(psi);
-            if (proc == null) return false;
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            try
-            {
-                await proc.WaitForExitAsync(cts.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                proc.KillTree();
-                return false;
-            }
-            return proc.ExitCode == 0;
-        }
-        catch
-        {
-            return false;
         }
     }
 
@@ -323,165 +163,25 @@ public class SnapshotService
         }
     }
 
-    private static bool MoveToRecycleBin(string path)
+    private static bool DeletePathPermanently(string path)
     {
-        if (!File.Exists(path) && !Directory.Exists(path)) return false;
-
-        var op = new SHFILEOPSTRUCT
-        {
-            wFunc = FO_DELETE,
-            pFrom = path + "\0\0",
-            fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT
-        };
-
-        int result = SHFileOperation(ref op);
-        return result == 0 && !op.fAnyOperationsAborted;
-    }
-
-    private static Task<int> RestoreFromRecycleBinAsync(List<string> targetPaths)
-    {
-        return Task.Run(() =>
-        {
-            var normalizedTargets = new HashSet<string>(
-                targetPaths
-                    .Where(p => !string.IsNullOrWhiteSpace(p))
-                    .Select(p =>
-                    {
-                        try { return Path.GetFullPath(p).TrimEnd('\\'); }
-                        catch { return p.TrimEnd('\\'); }
-                    }),
-                StringComparer.OrdinalIgnoreCase);
-
-            if (normalizedTargets.Count == 0) return 0;
-
-            string? userSid = null;
-            try { userSid = WindowsIdentity.GetCurrent().User?.Value; } catch { }
-
-            // Collect drive roots referenced by the recycled paths
-            var driveRoots = normalizedTargets
-                .Select(p => Path.GetPathRoot(p))
-                .Where(r => !string.IsNullOrWhiteSpace(r))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            // Parse $I metadata files directly so restoration is unaffected by
-            // Explorer's "Hide extensions for known file types" and Windows UI locale
-            var candidates = new List<(string OrigPath, string RPath, string IPath, long DeletedTime)>();
-
-            foreach (var drive in driveRoots)
-            {
-                var binRoot = Path.Combine(drive!, "$Recycle.Bin");
-                if (!Directory.Exists(binRoot)) continue;
-
-                IEnumerable<string> sidDirs;
-                if (!string.IsNullOrWhiteSpace(userSid) && Directory.Exists(Path.Combine(binRoot, userSid)))
-                {
-                    sidDirs = new[] { Path.Combine(binRoot, userSid) };
-                }
-                else
-                {
-                    try { sidDirs = Directory.GetDirectories(binRoot); }
-                    catch { continue; }
-                }
-
-                foreach (var sidDir in sidDirs)
-                {
-                    IEnumerable<string> infoFiles;
-                    try { infoFiles = Directory.EnumerateFiles(sidDir, "$I*"); }
-                    catch { continue; }
-
-                    foreach (var iPath in infoFiles)
-                    {
-                        if (!TryReadRecycleInfo(iPath, out var origPath, out var deletedTime))
-                            continue;
-
-                        var normOrig = origPath.TrimEnd('\\');
-                        if (!normalizedTargets.Contains(normOrig))
-                            continue;
-
-                        var iName = Path.GetFileName(iPath);
-                        if (string.IsNullOrEmpty(iName) || iName.Length < 2) continue;
-                        var rPath = Path.Combine(sidDir, "$R" + iName.Substring(2));
-                        if (!File.Exists(rPath) && !Directory.Exists(rPath))
-                            continue;
-
-                        candidates.Add((normOrig, rPath, iPath, deletedTime));
-                    }
-                }
-            }
-
-            int restored = 0;
-            var restoredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            foreach (var item in candidates.OrderByDescending(c => c.DeletedTime))
-            {
-                if (restoredPaths.Contains(item.OrigPath))
-                    continue;
-
-                // Never overwrite an existing file or folder at the original path
-                if (File.Exists(item.OrigPath) || Directory.Exists(item.OrigPath))
-                    continue;
-
-                try
-                {
-                    var parent = Path.GetDirectoryName(item.OrigPath);
-                    if (!string.IsNullOrWhiteSpace(parent) && !Directory.Exists(parent))
-                        Directory.CreateDirectory(parent);
-
-                    if (Directory.Exists(item.RPath))
-                    {
-                        Directory.Move(item.RPath, item.OrigPath);
-                    }
-                    else if (File.Exists(item.RPath))
-                    {
-                        File.Move(item.RPath, item.OrigPath);
-                    }
-                    else
-                    {
-                        continue;
-                    }
-
-                    try { File.Delete(item.IPath); } catch { }
-                    restoredPaths.Add(item.OrigPath);
-                    restored++;
-                }
-                catch { }
-            }
-
-            return restored;
-        });
-    }
-
-    private static bool TryReadRecycleInfo(string iFilePath, out string originalPath, out long deletedTime)
-    {
-        originalPath = string.Empty;
-        deletedTime = 0;
         try
         {
-            var data = File.ReadAllBytes(iFilePath);
-            if (data.Length < 28) return false;
-
-            long version = BitConverter.ToInt64(data, 0);
-            deletedTime = BitConverter.ToInt64(data, 16);
-
-            if (version == 2)
+            if (File.Exists(path))
             {
-                int charCount = BitConverter.ToInt32(data, 24);
-                if (charCount <= 0 || charCount > 32768) return false;
-                int byteLen = charCount * 2;
-                if (28 + byteLen > data.Length) byteLen = data.Length - 28;
-                originalPath = Encoding.Unicode.GetString(data, 28, byteLen).TrimEnd('\0');
-                return !string.IsNullOrWhiteSpace(originalPath);
+                ClearReadOnly(path);
+                File.Delete(path);
+                return !File.Exists(path);
             }
 
-            if (version == 1)
+            if (Directory.Exists(path))
             {
-                int byteLen = Math.Min(520, data.Length - 24);
-                if (byteLen <= 0) return false;
-                var raw = Encoding.Unicode.GetString(data, 24, byteLen);
-                int nullIdx = raw.IndexOf('\0');
-                originalPath = (nullIdx >= 0 ? raw[..nullIdx] : raw).Trim();
-                return !string.IsNullOrWhiteSpace(originalPath);
+                // Safety guard: never delete a protected directory
+                if (LeftoverScannerService.IsProtectedDirectory(path))
+                    return false;
+
+                DeleteDirectorySafe(path);
+                return !Directory.Exists(path);
             }
 
             return false;
@@ -492,26 +192,61 @@ public class SnapshotService
         }
     }
 
-    private const int FO_DELETE = 0x0003;
-    private const ushort FOF_SILENT = 0x0004;
-    private const ushort FOF_NOCONFIRMATION = 0x0010;
-    private const ushort FOF_ALLOWUNDO = 0x0040;
-    private const ushort FOF_NOERRORUI = 0x0400;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct SHFILEOPSTRUCT
+    private static void DeleteDirectorySafe(string dir)
     {
-        public IntPtr hwnd;
-        public int wFunc;
-        public string pFrom;
-        public string? pTo;
-        public ushort fFlags;
-        [MarshalAs(UnmanagedType.Bool)]
-        public bool fAnyOperationsAborted;
-        public IntPtr hNameMappings;
-        public string? lpszProgressTitle;
+        var attrs = File.GetAttributes(dir);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+        {
+            // Remove junction/symlink itself without traversing into target
+            Directory.Delete(dir, recursive: false);
+            return;
+        }
+
+        try
+        {
+            foreach (var file in Directory.GetFiles(dir))
+            {
+                try
+                {
+                    ClearReadOnly(file);
+                    File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        try
+        {
+            foreach (var sub in Directory.GetDirectories(dir))
+            {
+                try
+                {
+                    DeleteDirectorySafe(sub);
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        try
+        {
+            ClearReadOnly(dir);
+            Directory.Delete(dir, recursive: false);
+        }
+        catch { }
     }
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHFileOperation(ref SHFILEOPSTRUCT lpFileOp);
+    private static void ClearReadOnly(string path)
+    {
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & (FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System)) != 0)
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+            }
+        }
+        catch { }
+    }
 }
