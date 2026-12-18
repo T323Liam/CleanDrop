@@ -98,6 +98,7 @@ public partial class MainWindow : Window
 
         InitializeComponent();
         StateChanged += MainWindow_StateChanged;
+        Closed += (_, _) => _bridge?.Dispose();
     }
 
     private void RootGrid_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -179,9 +180,16 @@ public partial class MainWindow : Window
 
             WebView.CoreWebView2.NavigationCompleted += async (_, _) =>
             {
-                // Safety fallback if ui.ready somehow never arrives
-                await Task.Delay(2500);
-                Dispatcher.Invoke(RevealWebView);
+                try
+                {
+                    // Safety fallback if ui.ready somehow never arrives
+                    await Task.Delay(2500);
+                    if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished && !_webViewRevealed)
+                    {
+                        Dispatcher.Invoke(RevealWebView);
+                    }
+                }
+                catch { }
             };
 
             _bridge = new WebMessageBridge(WebView, this, _appScanner, _initialScanTask, isDark =>
@@ -195,12 +203,17 @@ public partial class MainWindow : Window
                 await _bridge.HandleMessageAsync(args.WebMessageAsJson);
             };
 
+#if DEBUG
             var devUrl = Environment.GetEnvironmentVariable("CLEANDROP_DEV_URL");
-            if (!string.IsNullOrWhiteSpace(devUrl))
+            if (!string.IsNullOrWhiteSpace(devUrl) &&
+                Uri.TryCreate(devUrl, UriKind.Absolute, out var devUri) &&
+                (devUri.Scheme == Uri.UriSchemeHttp || devUri.Scheme == Uri.UriSchemeHttps) &&
+                devUri.IsLoopback)
             {
-                WebView.CoreWebView2.Navigate(devUrl);
+                WebView.CoreWebView2.Navigate(devUri.ToString());
+                return;
             }
-            else
+#endif
             {
                 var wwwroot = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "wwwroot");
                 if (Directory.Exists(wwwroot))
@@ -241,8 +254,11 @@ public partial class MainWindow : Window
                         if (stream == null) return;
 
                         var contentType = GetContentType(rel);
+                        var cacheControl = rel.EndsWith(".html", StringComparison.OrdinalIgnoreCase)
+                            ? "no-store"
+                            : "public, max-age=31536000, immutable";
                         args.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(
-                            stream, 200, "OK", $"Content-Type: {contentType}\r\nCache-Control: public, max-age=31536000");
+                            stream, 200, "OK", $"Content-Type: {contentType}\r\nCache-Control: {cacheControl}");
                     };
                 }
 

@@ -44,19 +44,16 @@ public partial class UninstallService
         {
             AppScannerService.RefineInstallerType(app);
 
-            Emit("closing", 12, "正在停止关联服务与后台进程...");
-            await StopAndRemoveAppServicesAsync(app);
+            Emit("closing", 12, "正在停止关联后台进程...");
             await TerminateAppProcessesAsync(app);
 
             bool usedDirectClean = forceClean;
 
-            // For custom installers that do not support silent flags (e.g. ToDesk, Feishu, Jianying),
-            // never launch their GUI uninst.exe in default one-click mode — go straight to zero-popup direct clean.
             if (!forceClean && !interactiveFallback && app.Source != "Store" && !app.SilentSupported)
             {
-                usedDirectClean = true;
-                Emit("uninstalling", 38, "检测到自定义安装器，已启用零弹窗后台直清模式...");
-                await Task.Delay(250, ct);
+                // Do not bypass the native uninstaller silently — offer the user explicit Native vs Force Clean choice
+                Emit("needs_manual", 40, "该应用为自定义安装器，不支持无弹窗静默卸载，请选择“原版卸载”或“强力直清”");
+                return;
             }
             else if (!forceClean)
             {
@@ -66,50 +63,56 @@ public partial class UninstallService
 
                 var (ok, needsManual, errorMsg) = await RunUninstallerAsync(app, interactiveFallback, ct);
 
-                if (needsManual && !interactiveFallback && app.Source != "Store")
+                if (needsManual)
                 {
-                    // Silent uninstaller tried to block on a hidden popup or failed — seamlessly take over with direct clean
-                    usedDirectClean = true;
-                    Emit("uninstalling", 52, "卸载器尝试阻塞，已自动接管为零弹窗深度直清...");
-                    await StopAndRemoveAppServicesAsync(app);
-                    await TerminateAppProcessesAsync(app);
-                }
-                else if (needsManual)
-                {
-                    Emit("needs_manual", 40, errorMsg ?? "该卸载器不支持无弹窗静默卸载，可选择原生卸载或强力清理");
+                    Emit("needs_manual", 40, errorMsg ?? "该卸载器不支持无弹窗静默卸载，可选择原版卸载或强力直清");
                     return;
                 }
                 else if (!ok)
                 {
                     if (!interactiveFallback && app.Source != "Store")
                     {
-                        usedDirectClean = true;
-                        Emit("uninstalling", 52, "静默卸载器异常退出，已自动切换为零弹窗深度直清...");
-                        await TerminateAppProcessesAsync(app);
-                    }
-                    else
-                    {
-                        Emit("failed", 0, errorMsg ?? "后台卸载未能成功完成");
+                        Emit("needs_manual", 40, errorMsg ?? "静默卸载未能完成，可选择原版卸载或强力直清");
                         return;
                     }
+                    Emit("failed", 0, errorMsg ?? "后台卸载未能成功完成");
+                    return;
                 }
             }
             else
             {
                 Emit("uninstalling", 38, "跳过原版卸载器，直接进入零弹窗强力清理...");
+                await StopAndRemoveAppServicesAsync(app);
+                await TerminateAppProcessesAsync(app);
             }
 
             Emit("scanning", 68, "正在深度扫描目录、快捷方式、自启动与注册表残留...");
             // Give installer / OS handles a brief moment to release locks
             await Task.Delay(450, ct);
 
+            // Clean any remaining app services & startup entries only after uninstall succeeded or in explicit forceClean
+            if (!forceClean)
+            {
+                await StopAndRemoveAppServicesAsync(app);
+            }
             CleanStartupRunEntries(app);
 
             var includeInstallDir = usedDirectClean || app.Source != "Store";
             var leftovers = await Task.Run(() => _leftoverScanner.ScanLeftovers(app, includeInstallDir), ct);
 
             Emit("cleaning", 86, $"发现 {leftovers.Count} 项残留，正在生成快照并移入回收站...");
-            var baseFreed = app.SizeBytes;
+
+            // Avoid double-counting InstallLocation size when leftovers already include it
+            string? normInstallDir = null;
+            if (!string.IsNullOrWhiteSpace(app.InstallLocation))
+            {
+                try { normInstallDir = Path.GetFullPath(app.InstallLocation).TrimEnd('\\'); } catch { }
+            }
+            bool installDirInLeftovers = !string.IsNullOrWhiteSpace(normInstallDir) &&
+                leftovers.Any(l => l.Kind == "Directory" &&
+                                   l.Path.TrimEnd('\\').Equals(normInstallDir, StringComparison.OrdinalIgnoreCase));
+            var baseFreed = installDirInLeftovers ? 0 : app.SizeBytes;
+
             var snapshot = await _snapshotService.ExecuteCleanupWithSnapshotAsync(app, leftovers, baseFreed);
 
             Emit("completed", 100, "卸载与深度清理完成", snapshot.FreedBytes, leftovers.Count, snapshot.Id);
@@ -128,13 +131,10 @@ public partial class UninstallService
     {
         return Task.Run(() =>
         {
-            if (string.IsNullOrWhiteSpace(app.InstallLocation) || !Directory.Exists(app.InstallLocation))
+            if (!LeftoverScannerService.IsSafeInstallDirectory(app.InstallLocation, app.Name, app.InstallLocationInferred))
                 return;
 
             var installDir = Path.GetFullPath(app.InstallLocation).TrimEnd('\\') + "\\";
-            var windowsDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\') + "\\";
-            if (installDir.StartsWith(windowsDir, StringComparison.OrdinalIgnoreCase))
-                return;
 
             var matchedServices = new List<string>();
             try
@@ -146,6 +146,8 @@ public partial class UninstallService
                 {
                     try
                     {
+                        if (!IsSafeServiceName(svcName)) continue;
+
                         using var sub = servicesKey.OpenSubKey(svcName);
                         var rawImagePath = sub?.GetValue("ImagePath")?.ToString();
                         if (string.IsNullOrWhiteSpace(rawImagePath)) continue;
@@ -173,10 +175,28 @@ public partial class UninstallService
         });
     }
 
+    private static bool IsSafeServiceName(string svcName)
+    {
+        if (string.IsNullOrWhiteSpace(svcName)) return false;
+        foreach (var ch in svcName)
+        {
+            if (ch == '"' || ch == '\\' || ch == '/' || char.IsControl(ch))
+                return false;
+        }
+        return true;
+    }
+
     private static void CleanStartupRunEntries(InstalledApp app)
     {
         if (string.IsNullOrWhiteSpace(app.InstallLocation)) return;
-        var installDir = Path.GetFullPath(app.InstallLocation).TrimEnd('\\') + "\\";
+        if (LeftoverScannerService.IsProtectedDirectory(app.InstallLocation)) return;
+        if (Directory.Exists(app.InstallLocation) &&
+            !LeftoverScannerService.IsSafeInstallDirectory(app.InstallLocation, app.Name, app.InstallLocationInferred))
+            return;
+
+        string installDir;
+        try { installDir = Path.GetFullPath(app.InstallLocation).TrimEnd('\\') + "\\"; }
+        catch { return; }
 
         var targets = new (RegistryKey Root, string SubPath)[]
         {
@@ -232,11 +252,11 @@ public partial class UninstallService
     {
         return Task.Run(() =>
         {
-            if (string.IsNullOrWhiteSpace(app.InstallLocation) || !Directory.Exists(app.InstallLocation))
+            if (!LeftoverScannerService.IsSafeInstallDirectory(app.InstallLocation, app.Name, app.InstallLocationInferred))
                 return;
 
             var installDir = Path.GetFullPath(app.InstallLocation).TrimEnd('\\') + "\\";
-            var currentPid = Environment.ProcessId;
+            var currentPid = Process.GetCurrentProcess().Id;
 
             foreach (var proc in Process.GetProcesses())
             {
@@ -250,11 +270,11 @@ public partial class UninstallService
                         if (proc.CloseMainWindow())
                         {
                             if (!proc.WaitForExit(1500))
-                                proc.Kill(entireProcessTree: true);
+                                proc.KillTree();
                         }
                         else
                         {
-                            proc.Kill(entireProcessTree: true);
+                            proc.KillTree();
                         }
                     }
                 }
@@ -335,7 +355,7 @@ public partial class UninstallService
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                try { proc.Kill(entireProcessTree: true); } catch { }
+                try { proc.KillTree(); } catch { }
                 return (false, true, "后台卸载超时，可能正在等待弹窗确认");
             }
 
@@ -398,7 +418,7 @@ public partial class UninstallService
 
         if (app.InstallerType == "MSI")
         {
-            var m = MsiGuidRegex().Match(raw);
+        var m = MsiGuidRegex.Match(raw);
             if (m.Success)
             {
                 return ("msiexec.exe", $"/x {m.Value} /qn /norestart", true);
@@ -427,13 +447,32 @@ public partial class UninstallService
     private static string AppendIfMissing(string existingArgs, string silentArgs)
     {
         if (string.IsNullOrWhiteSpace(existingArgs)) return silentArgs;
-        return $"{existingArgs} {silentArgs}";
+
+        var existingTokens = new HashSet<string>(
+            existingArgs.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries),
+            StringComparer.OrdinalIgnoreCase);
+
+        var toAppend = new List<string>();
+        foreach (var flag in silentArgs.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (!existingTokens.Contains(flag))
+            {
+                toAppend.Add(flag);
+                existingTokens.Add(flag);
+            }
+        }
+
+        return toAppend.Count == 0
+            ? existingArgs
+            : $"{existingArgs} {string.Join(" ", toAppend)}";
     }
 
-    private static (string FileName, string Arguments) SplitCommand(string command)
+    private static readonly string[] ExecutableExtensions = { ".exe", ".msi", ".bat", ".cmd", ".com" };
+
+    public static (string FileName, string Arguments) SplitCommand(string command)
     {
+        if (string.IsNullOrWhiteSpace(command)) return ("", "");
         var trimmed = command.Trim();
-        if (string.IsNullOrWhiteSpace(trimmed)) return ("", "");
 
         if (trimmed.StartsWith('"'))
         {
@@ -446,24 +485,36 @@ public partial class UninstallService
             }
         }
 
-        var exeIdx = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        if (exeIdx > 0)
+        // Match an executable extension only at a token boundary (end of string, whitespace, or quote)
+        foreach (var ext in ExecutableExtensions)
         {
-            var splitPos = exeIdx + 4;
-            var file = Environment.ExpandEnvironmentVariables(trimmed[..splitPos].Trim('"'));
-            var args = trimmed[splitPos..].Trim();
-            return (file, args);
+            int searchFrom = 0;
+            while (searchFrom < trimmed.Length)
+            {
+                var extIdx = trimmed.IndexOf(ext, searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (extIdx <= 0) break;
+
+                var splitPos = extIdx + ext.Length;
+                if (splitPos == trimmed.Length ||
+                    char.IsWhiteSpace(trimmed[splitPos]) ||
+                    trimmed[splitPos] == '"')
+                {
+                    var file = Environment.ExpandEnvironmentVariables(trimmed[..splitPos].Trim('"'));
+                    var args = trimmed[splitPos..].TrimStart('"').Trim();
+                    return (file, args);
+                }
+                searchFrom = extIdx + 1;
+            }
         }
 
         var spaceIdx = trimmed.IndexOf(' ');
         if (spaceIdx > 0)
         {
-            return (Environment.ExpandEnvironmentVariables(trimmed[..spaceIdx]), trimmed[(spaceIdx + 1)..].Trim());
+            return (Environment.ExpandEnvironmentVariables(trimmed[..spaceIdx].Trim('"')), trimmed[(spaceIdx + 1)..].Trim());
         }
 
-        return (Environment.ExpandEnvironmentVariables(trimmed), "");
+        return (Environment.ExpandEnvironmentVariables(trimmed.Trim('"')), "");
     }
 
-    [GeneratedRegex(@"\{[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}")]
-    private static partial Regex MsiGuidRegex();
+    private static readonly Regex MsiGuidRegex = new(@"\{[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}", RegexOptions.Compiled);
 }

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace CleanDrop.Services;
 
@@ -28,6 +29,7 @@ public static class HiddenDesktopRunner
         IntPtr hDesktop = IntPtr.Zero;
         IntPtr hJob = IntPtr.Zero;
         PROCESS_INFORMATION pi = default;
+        bool assignedToJob = false;
 
         try
         {
@@ -65,9 +67,9 @@ public static class HiddenDesktopRunner
                 wShowWindow = SW_HIDE
             };
 
-            var cmdLine = string.IsNullOrWhiteSpace(arguments)
+            var cmdLine = new StringBuilder(string.IsNullOrWhiteSpace(arguments)
                 ? $"\"{fileName}\""
-                : $"\"{fileName}\" {arguments}";
+                : $"\"{fileName}\" {arguments}");
 
             bool created = CreateProcessW(
                 null,
@@ -89,7 +91,7 @@ public static class HiddenDesktopRunner
 
             if (hJob != IntPtr.Zero)
             {
-                AssignProcessToJobObject(hJob, pi.hProcess);
+                assignedToJob = AssignProcessToJobObject(hJob, pi.hProcess);
             }
 
             ResumeThread(pi.hThread);
@@ -102,7 +104,7 @@ public static class HiddenDesktopRunner
             {
                 if (ct.IsCancellationRequested)
                 {
-                    TerminateJobIfValid(hJob, pi.hProcess);
+                    TerminateJobIfValid(hJob, pi.hProcess, assignedToJob);
                     return new RunResult(false, -1, false, "操作已取消");
                 }
 
@@ -124,7 +126,7 @@ public static class HiddenDesktopRunner
                 // Wait until the entire process tree (including self-copied %TEMP% child uninstallers) exits
                 if (primaryExited)
                 {
-                    int activeCount = GetActiveJobProcessCount(hJob);
+                    int activeCount = assignedToJob ? GetActiveJobProcessCount(hJob) : 0;
                     if (activeCount <= 0)
                     {
                         return new RunResult(true, exitCode, false, null);
@@ -133,14 +135,14 @@ public static class HiddenDesktopRunner
 
                 if (sw.Elapsed >= timeout)
                 {
-                    TerminateJobIfValid(hJob, pi.hProcess);
+                    TerminateJobIfValid(hJob, pi.hProcess, assignedToJob);
                     return new RunResult(false, -2, true, "静默卸载超时（可能卡在隐藏确认框）");
                 }
             }
         }
         catch (Exception ex)
         {
-            TerminateJobIfValid(hJob, pi.hProcess);
+            TerminateJobIfValid(hJob, pi.hProcess, assignedToJob);
             return new RunResult(false, -1, false, ex.Message);
         }
         finally
@@ -152,13 +154,15 @@ public static class HiddenDesktopRunner
         }
     }
 
-    private static void TerminateJobIfValid(IntPtr hJob, IntPtr hProcess)
+    private static void TerminateJobIfValid(IntPtr hJob, IntPtr hProcess, bool assignedToJob)
     {
-        if (hJob != IntPtr.Zero)
+        bool terminated = false;
+        if (assignedToJob && hJob != IntPtr.Zero)
         {
-            TerminateJobObject(hJob, 1);
+            terminated = TerminateJobObject(hJob, 1);
         }
-        else if (hProcess != IntPtr.Zero)
+
+        if (!terminated && hProcess != IntPtr.Zero)
         {
             TerminateProcess(hProcess, 1);
         }
@@ -314,7 +318,7 @@ public static class HiddenDesktopRunner
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool CreateProcessW(
         string? lpApplicationName,
-        string lpCommandLine,
+        StringBuilder lpCommandLine,
         IntPtr lpProcessAttributes,
         IntPtr lpThreadAttributes,
         bool bInheritHandles,

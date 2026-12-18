@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, LayoutGroup, motion } from 'framer-motion';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowUpDown,
   Check,
@@ -41,7 +41,6 @@ export function App() {
 
   const [progressMap, setProgressMap] = useState<Record<string, UninstallProgressEvent>>({});
   const [activePill, setActivePill] = useState<UninstallProgressEvent | null>(null);
-  const [sessionFreedBytes, setSessionFreedBytes] = useState(0);
 
   const [snapshots, setSnapshots] = useState<CleanupSnapshot[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -197,7 +196,6 @@ export function App() {
       }
 
       if (evt.stage === 'completed') {
-        setSessionFreedBytes((prev) => prev + (evt.freedBytes || 0));
         setApps((prev) => prev.filter((a) => a.id !== evt.appId));
         bridge.listSnapshots().then(setSnapshots).catch(() => {});
 
@@ -250,23 +248,44 @@ export function App() {
   };
 
   const handleRestoreSnapshot = async (snapshotId: string) => {
+    if (restoringId) return;
     setRestoringId(snapshotId);
     try {
       const res = await bridge.restoreSnapshot(snapshotId);
       const updated = await bridge.listSnapshots();
       setSnapshots(updated);
-      if (res.ok) {
-        setActivePill({
-          type: 'uninstall.progress',
-          appId: snapshotId,
-          appName: res.snapshot?.appName ?? '快照还原',
-          stage: 'completed',
-          progress: 100,
-          message: res.message,
-          freedBytes: 0,
-          leftoverCount: 0
-        });
+      if (dismissTimerRef.current) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
       }
+      setActivePill({
+        type: 'uninstall.progress',
+        appId: snapshotId,
+        appName: res.snapshot?.appName ?? '快照还原',
+        stage: res.ok ? 'completed' : 'failed',
+        progress: res.ok ? 100 : 0,
+        message: res.message,
+        freedBytes: 0,
+        leftoverCount: 0
+      });
+      dismissTimerRef.current = window.setTimeout(() => {
+        setActivePill((curr) => (curr?.appId === snapshotId ? null : curr));
+      }, 5000);
+    } catch (err: any) {
+      if (dismissTimerRef.current) {
+        window.clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
+      setActivePill({
+        type: 'uninstall.progress',
+        appId: snapshotId,
+        appName: '快照还原失败',
+        stage: 'failed',
+        progress: 0,
+        message: err?.message ?? '还原过程中出现异常',
+        freedBytes: 0,
+        leftoverCount: 0
+      });
     } finally {
       setRestoringId(null);
     }
@@ -278,7 +297,6 @@ export function App() {
     try {
       const res = await bridge.clearSnapshots();
       setSnapshots([]);
-      setSessionFreedBytes(0);
       setActivePill({
         type: 'uninstall.progress',
         appId: 'snapshots-cleared',
@@ -319,11 +337,10 @@ export function App() {
   }, [apps, filter, search, sortBy]);
 
   const totalInstalledBytes = useMemo(() => apps.reduce((sum, a) => sum + (a.sizeBytes || 0), 0), [apps]);
-  const totalHistoryFreedBytes = useMemo(
+  const displayedFreedBytes = useMemo(
     () => snapshots.filter((s) => !s.restored).reduce((sum, s) => sum + (s.freedBytes || 0), 0),
     [snapshots]
   );
-  const displayedFreedBytes = Math.max(sessionFreedBytes, totalHistoryFreedBytes);
 
   if (bridge.isNative && loading && !initialReadySentRef.current) {
     return null;
@@ -565,18 +582,16 @@ export function App() {
               </p>
             </div>
           ) : (
-            <LayoutGroup>
-              <AnimatePresence initial={false}>
-                {filteredApps.map((app) => (
-                  <AppRow
-                    key={app.id}
-                    app={app}
-                    progressEvent={progressMap[app.id]}
-                    onUninstall={handleUninstall}
-                  />
-                ))}
-              </AnimatePresence>
-            </LayoutGroup>
+            <AnimatePresence initial={false}>
+              {filteredApps.map((app) => (
+                <AppRow
+                  key={app.id}
+                  app={app}
+                  progressEvent={progressMap[app.id]}
+                  onUninstall={handleUninstall}
+                />
+              ))}
+            </AnimatePresence>
           )}
         </div>
       </main>
@@ -584,6 +599,7 @@ export function App() {
       {/* Floating Status Pill */}
       <StatusPill
         event={activePill}
+        restoringId={restoringId}
         onUndo={handleRestoreSnapshot}
         onDismiss={() => setActivePill(null)}
       />

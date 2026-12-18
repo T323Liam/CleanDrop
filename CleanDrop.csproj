@@ -2,26 +2,38 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <StartupObject>CleanDrop.Program</StartupObject>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>CleanDrop</AssemblyName>
     <RootNamespace>CleanDrop</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>CleanDrop</Authors>
     <Description>Win11 极简无感卸载与残留清理工具</Description>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
     <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <DebugSymbols Condition="'$(Configuration)' == 'Release'">false</DebugSymbols>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />
-    <PackageReference Include="System.Drawing.Common" Version="8.0.11" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="Microsoft.CSharp" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,5 +45,19 @@
       <LogicalName>wwwroot/%(RecursiveDir)%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>
+
+  <Target Name="EmbedDependencies" BeforeTargets="CreateManifestResourceNames" DependsOnTargets="ResolveAssemblyReferences">
+    <!-- Embed every managed/native dependency into CleanDrop.exe so the app ships as a single file -->
+    <ItemGroup>
+      <DependencyDll Include="@(ReferenceCopyLocalPaths)"
+                     Condition="'%(Extension)' == '.dll' and '%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == '' and '%(Filename)' != 'Microsoft.Web.WebView2.WinForms'" />
+      <EmbeddedResource Include="@(DependencyDll)">
+        <LogicalName>lib/%(Filename)%(Extension)</LogicalName>
+        <Type>Non-Resx</Type>
+        <WithCulture>false</WithCulture>
+        <TargetPath>lib/%(Filename)%(Extension)</TargetPath>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
 
 </Project>

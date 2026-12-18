@@ -51,4 +51,7 @@ public class InstalledApp
 
     [JsonPropertyName("iconDataUrl")]
     public string? IconDataUrl { get; set; }
+
+    [JsonIgnore]
+    public bool InstallLocationInferred { get; set; }
 }

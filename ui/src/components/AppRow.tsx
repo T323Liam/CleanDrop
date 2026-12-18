@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ChevronDown,
@@ -40,10 +40,21 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
   const [expanded, setExpanded] = useState(false);
   const [leftovers, setLeftovers] = useState<LeftoverItem[] | null>(null);
   const [loadingLeftovers, setLoadingLeftovers] = useState(false);
+  const [confirmingUninstall, setConfirmingUninstall] = useState(false);
 
   const stage = progressEvent?.stage;
   const isBusy = stage === 'queued' || stage === 'closing' || stage === 'uninstalling' || stage === 'scanning' || stage === 'cleaning';
   const needsManual = stage === 'needs_manual';
+
+  useEffect(() => {
+    if (!confirmingUninstall) return;
+    const timer = window.setTimeout(() => setConfirmingUninstall(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmingUninstall]);
+
+  useEffect(() => {
+    if (isBusy || needsManual) setConfirmingUninstall(false);
+  }, [isBusy, needsManual]);
 
   const handleToggleExpand = async () => {
     const next = !expanded;
@@ -63,7 +74,6 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
 
   return (
     <motion.div
-      layout
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{
@@ -73,7 +83,6 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
         scale: 0.96,
         transition: { duration: 0.28, ease: [0.32, 0.72, 0, 1] }
       }}
-      transition={{ layout: { type: 'spring', stiffness: 450, damping: 36 } }}
       className="group relative overflow-hidden rounded-xl border border-[var(--card-border)] hover:border-[var(--card-border-hover)] bg-[var(--card-bg)] hover:bg-[var(--card-bg-hover)] transition-colors duration-150 mb-2"
     >
       {/* Active progress underline */}
@@ -169,17 +178,32 @@ export function AppRow({ app, progressEvent, onUninstall }: AppRowProps) {
             <motion.button
               whileTap={{ scale: 0.95 }}
               disabled={isBusy}
-              onClick={() => onUninstall(app)}
+              onClick={() => {
+                if (confirmingUninstall) {
+                  setConfirmingUninstall(false);
+                  onUninstall(app);
+                } else {
+                  setConfirmingUninstall(true);
+                }
+              }}
+              onBlur={() => setConfirmingUninstall(false)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all cursor-pointer ${
                 isBusy
                   ? 'bg-sky-500/12 text-sky-600 dark:text-sky-400 cursor-wait'
-                  : 'bg-black/[0.045] hover:bg-rose-500 dark:bg-white/[0.07] dark:hover:bg-rose-500 text-[var(--text-primary)] hover:text-white opacity-90 group-hover:opacity-100'
+                  : confirmingUninstall
+                    ? 'bg-rose-500 hover:bg-rose-600 text-white shadow-xs'
+                    : 'bg-black/[0.045] hover:bg-rose-500 dark:bg-white/[0.07] dark:hover:bg-rose-500 text-[var(--text-primary)] hover:text-white opacity-90 group-hover:opacity-100'
               }`}
             >
               {isBusy ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   清理中
+                </>
+              ) : confirmingUninstall ? (
+                <>
+                  <Trash2 className="w-3.5 h-3.5" />
+                  确认卸载
                 </>
               ) : (
                 <>

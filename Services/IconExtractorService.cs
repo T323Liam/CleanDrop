@@ -109,7 +109,7 @@ public class IconExtractorService
 
     private string GetDiskCacheFile(string cacheKey)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cacheKey.ToLowerInvariant())))[..20];
+        var hash = cacheKey.ToLowerInvariant().Sha256Hex(20);
         return Path.Combine(_diskCacheDir, $"{hash}.b64");
     }
 
@@ -214,22 +214,8 @@ public class IconExtractorService
 
     public static string? ExtractExecutableFromCommand(string command)
     {
-        if (string.IsNullOrWhiteSpace(command)) return null;
-        var trimmed = command.Trim();
-        if (trimmed.StartsWith('"'))
-        {
-            var end = trimmed.IndexOf('"', 1);
-            if (end > 1) return Environment.ExpandEnvironmentVariables(trimmed[1..end]);
-        }
-
-        var exeIdx = trimmed.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
-        if (exeIdx > 0)
-        {
-            return Environment.ExpandEnvironmentVariables(trimmed[..(exeIdx + 4)].Trim('"'));
-        }
-
-        var spaceIdx = trimmed.IndexOf(' ');
-        return Environment.ExpandEnvironmentVariables((spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed).Trim('"'));
+        var (file, _) = UninstallService.SplitCommand(command);
+        return string.IsNullOrWhiteSpace(file) ? null : file;
     }
 
     private static string? LoadIconAsBase64(string path, int iconIndex)

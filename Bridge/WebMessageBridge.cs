@@ -9,7 +9,7 @@ using Microsoft.Web.WebView2.Wpf;
 
 namespace CleanDrop.Bridge;
 
-public class WebMessageBridge
+public class WebMessageBridge : IDisposable
 {
     private readonly WebView2 _webView;
     private readonly Window _window;
@@ -19,8 +19,10 @@ public class WebMessageBridge
     private readonly SnapshotService _snapshotService;
     private readonly UninstallService _uninstallService;
     private readonly ConcurrentDictionary<string, InstalledApp> _appsById = new();
+    private readonly ConcurrentDictionary<string, byte> _activeUninstalls = new();
     private Task<List<InstalledApp>>? _initialScanTask;
     private CancellationTokenSource? _enrichCts;
+    private bool _disposed;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -47,12 +49,13 @@ public class WebMessageBridge
 
     public async Task HandleMessageAsync(string rawJson)
     {
+        string? requestId = null;
         try
         {
             using var doc = JsonDocument.Parse(rawJson);
             var root = doc.RootElement;
             var action = root.TryGetProperty("action", out var actProp) ? actProp.GetString() : null;
-            var requestId = root.TryGetProperty("requestId", out var reqProp) ? reqProp.GetString() : null;
+            requestId = root.TryGetProperty("requestId", out var reqProp) ? reqProp.GetString() : null;
             var payload = root.TryGetProperty("payload", out var payProp) ? payProp : default;
 
             if (string.IsNullOrWhiteSpace(action)) return;
@@ -72,14 +75,17 @@ public class WebMessageBridge
                     break;
 
                 case "window.maximize":
-                    _window.Dispatcher.Invoke(() =>
+                {
+                    bool maximized = _window.Dispatcher.Invoke(() =>
                     {
                         _window.WindowState = _window.WindowState == WindowState.Maximized
                             ? WindowState.Normal
                             : WindowState.Maximized;
+                        return _window.WindowState == WindowState.Maximized;
                     });
-                    PostResponse(requestId, true, new { maximized = _window.WindowState == WindowState.Maximized });
+                    PostResponse(requestId, true, new { maximized });
                     break;
+                }
 
                 case "window.close":
                     _window.Dispatcher.Invoke(() => _window.Close());
@@ -126,10 +132,10 @@ public class WebMessageBridge
 
                 case "apps.scan":
                 {
-                    // Cancel any previous background enrichment pass
+                    // Cancel any previous background enrichment pass (disposed inside its own finally)
                     var newCts = new CancellationTokenSource();
                     var prevCts = Interlocked.Exchange(ref _enrichCts, newCts);
-                    try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { }
+                    try { prevCts?.Cancel(); } catch { }
                     var ct = newCts.Token;
 
                     // Phase 1: Instant registry-only desktop app list (~15-40ms)
@@ -146,7 +152,7 @@ public class WebMessageBridge
                     PostResponse(requestId, true, new { apps });
 
                     // Phase 2: Stream icons, native WinRT Store apps, and missing sizes in background
-                    _ = EnrichAppsInBackgroundAsync(apps, ct);
+                    _ = EnrichAppsInBackgroundAsync(apps, newCts);
                     break;
                 }
 
@@ -177,18 +183,31 @@ public class WebMessageBridge
                         return;
                     }
 
+                    if (!_activeUninstalls.TryAdd(appId, 0))
+                    {
+                        PostResponse(requestId, false, new { error = "该应用正在卸载中，请稍候" });
+                        return;
+                    }
+
                     PostResponse(requestId, true, new { started = true });
 
                     _ = Task.Run(async () =>
                     {
-                        await _uninstallService.UninstallAsync(app, forceClean, interactive, evt =>
+                        try
                         {
-                            PostEvent(evt);
-                            if (evt.Stage == "completed")
+                            await _uninstallService.UninstallAsync(app, forceClean, interactive, evt =>
                             {
-                                _appsById.TryRemove(appId, out _);
-                            }
-                        });
+                                PostEvent(evt);
+                                if (evt.Stage == "completed")
+                                {
+                                    _appsById.TryRemove(appId, out _);
+                                }
+                            });
+                        }
+                        finally
+                        {
+                            _activeUninstalls.TryRemove(appId, out _);
+                        }
                     });
                     break;
                 }
@@ -214,7 +233,7 @@ public class WebMessageBridge
                 {
                     var snapId = payload.TryGetProperty("snapshotId", out var sProp) ? sProp.GetString() ?? "" : "";
                     var (ok, message, snapshot) = await _snapshotService.RestoreSnapshotAsync(snapId);
-                    PostResponse(requestId, ok, new { ok, message, snapshot });
+                    PostResponse(requestId, ok, new { ok, message, error = ok ? null : message, snapshot });
                     break;
                 }
 
@@ -228,6 +247,10 @@ public class WebMessageBridge
         }
         catch (Exception ex)
         {
+            if (!string.IsNullOrWhiteSpace(requestId))
+            {
+                PostResponse(requestId, false, new { error = ex.Message });
+            }
             PostEvent(new
             {
                 type = "bridge.error",
@@ -236,8 +259,17 @@ public class WebMessageBridge
         }
     }
 
-    private async Task EnrichAppsInBackgroundAsync(List<InstalledApp> desktopApps, CancellationToken ct)
+    public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        var cts = Interlocked.Exchange(ref _enrichCts, null);
+        try { cts?.Cancel(); } catch { }
+    }
+
+    private async Task EnrichAppsInBackgroundAsync(List<InstalledApp> desktopApps, CancellationTokenSource cts)
+    {
+        var ct = cts.Token;
         try
         {
             // 1. Parallel icon extraction for desktop apps that missed disk cache
@@ -362,6 +394,11 @@ public class WebMessageBridge
         catch
         {
             // Background enrichment should never disrupt UI
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _enrichCts, null, cts);
+            try { cts.Dispose(); } catch { }
         }
     }
 

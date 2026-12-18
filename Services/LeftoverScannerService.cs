@@ -13,23 +13,56 @@ public partial class LeftoverScannerService
         "Common Files", "System32", "SysWOW64", "Temp", "Drivers", "Package Cache",
         "NVIDIA", "NVIDIA Corporation", "AMD", "Intel", "Realtek",
         "Google", "Mozilla", "Apple", "Adobe", "Valve", "Steam",
-        "Packages", "Programs", "Start Menu", "Desktop", "Documents", "AppData",
+        "Packages", "Programs", "Start Menu", "Desktop", "Documents", "Downloads",
+        "Pictures", "Videos", "Music", "Favorites", "OneDrive", "AppData",
         "Local", "Roaming", "LocalLow", "ProgramData", "Program Files", "Program Files (x86)",
-        "Users", "Public", "Default", "All Users", "CleanDrop", "Microsoft.NET", "dotnet"
+        "Users", "Public", "Default", "All Users", "CleanDrop", "Microsoft.NET", "dotnet",
+        "$Recycle.Bin", "System Volume Information"
     };
 
-    private static readonly string[] ProtectedRoots =
+    private static readonly string[] ProtectedRoots = BuildProtectedRoots();
+
+    private static string[] BuildProtectedRoots()
     {
-        Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-        Environment.GetFolderPath(Environment.SpecialFolder.System),
-        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-        Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        @"C:\", @"D:\", @"E:\"
-    };
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var candidates = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.System),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            localApp,
+            string.IsNullOrWhiteSpace(localApp) ? "" : Path.Combine(localApp, "Programs"),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            userProfile,
+            string.IsNullOrWhiteSpace(userProfile) ? "" : Path.Combine(userProfile, "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+            Environment.GetFolderPath(Environment.SpecialFolder.StartMenu),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyVideos),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyMusic),
+            Path.GetTempPath(),
+            Environment.GetEnvironmentVariable("OneDrive") ?? "",
+            Environment.GetEnvironmentVariable("OneDriveCommercial") ?? "",
+            Environment.GetEnvironmentVariable("OneDriveConsumer") ?? ""
+        };
+
+        return candidates
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p =>
+            {
+                try { return Path.GetFullPath(p).TrimEnd('\\'); }
+                catch { return ""; }
+            })
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
 
     public List<LeftoverItem> ScanLeftovers(InstalledApp app, bool includeInstallDir)
     {
@@ -72,12 +105,9 @@ public partial class LeftoverScannerService
         }
 
         // 1. Install directory (if remaining or force-clean)
-        if (includeInstallDir && !string.IsNullOrWhiteSpace(app.InstallLocation) && Directory.Exists(app.InstallLocation))
+        if (includeInstallDir && IsSafeInstallDirectory(app.InstallLocation, app.Name, app.InstallLocationInferred))
         {
-            if (!IsSharedVendorDirectory(app.InstallLocation, app.Name))
-            {
-                AddDirectoryIfSafe(app.InstallLocation);
-            }
+            AddDirectoryIfSafe(app.InstallLocation);
         }
 
         // 2. AppData & ProgramData folders
@@ -146,19 +176,19 @@ public partial class LeftoverScannerService
         }
 
         // 4. Registry Software keys + orphaned Uninstall key
-        var regBases = new (RegistryHive Hive, RegistryView View, string Prefix)[]
+        // Use RegistryView.Registry64 consistently and specify WOW6432Node explicitly to avoid double redirection
+        var regBases = new (RegistryHive Hive, string SoftwarePath, string Prefix)[]
         {
-            (RegistryHive.CurrentUser, RegistryView.Registry64, "HKEY_CURRENT_USER"),
-            (RegistryHive.LocalMachine, RegistryView.Registry64, "HKEY_LOCAL_MACHINE"),
-            (RegistryHive.LocalMachine, RegistryView.Registry32, "HKEY_LOCAL_MACHINE")
+            (RegistryHive.CurrentUser, "SOFTWARE", "HKEY_CURRENT_USER"),
+            (RegistryHive.LocalMachine, "SOFTWARE", "HKEY_LOCAL_MACHINE"),
+            (RegistryHive.LocalMachine, @"SOFTWARE\WOW6432Node", "HKEY_LOCAL_MACHINE")
         };
 
-        foreach (var (hive, view, prefix) in regBases)
+        foreach (var (hive, softwarePath, prefix) in regBases)
         {
             try
             {
-                using var baseKey = RegistryKey.OpenBaseKey(hive, view);
-                var softwarePath = view == RegistryView.Registry32 ? @"SOFTWARE\WOW6432Node" : "SOFTWARE";
+                using var baseKey = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
                 using var softwareKey = baseKey.OpenSubKey(softwarePath);
                 if (softwareKey == null) continue;
 
@@ -238,8 +268,8 @@ public partial class LeftoverScannerService
         string appName, string publisher, string registryKeyPath, string installLocation)
     {
         var tokens = new List<string>();
-        var cleaned = VersionSuffixRegex().Replace(appName, "").Trim();
-        var cleanedNoParens = ParenRegex().Replace(cleaned, "").Trim();
+        var cleaned = VersionSuffixRegex.Replace(appName, "").Trim();
+        var cleanedNoParens = ParenRegex.Replace(cleaned, "").Trim();
 
         void TryAddToken(string? raw)
         {
@@ -268,7 +298,7 @@ public partial class LeftoverScannerService
         if (!string.IsNullOrWhiteSpace(installLocation))
         {
             var dirName = Path.GetFileName(installLocation.TrimEnd('\\'));
-            if (!GenericFolderNames.Contains(dirName) && !VersionFolderRegex().IsMatch(dirName))
+            if (!GenericFolderNames.Contains(dirName) && !VersionFolderRegex.IsMatch(dirName))
             {
                 TryAddToken(dirName);
             }
@@ -277,7 +307,7 @@ public partial class LeftoverScannerService
         string? pubToken = null;
         if (!string.IsNullOrWhiteSpace(publisher))
         {
-            var p = CompanySuffixRegex().Replace(publisher, "").Trim(' ', ',', '.');
+            var p = CompanySuffixRegex.Replace(publisher, "").Trim(' ', ',', '.');
             if (p.Length >= 3 && !ProtectedNames.Contains(p))
                 pubToken = p;
         }
@@ -287,27 +317,57 @@ public partial class LeftoverScannerService
 
     private static readonly HashSet<string> GenericFolderNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "App", "Apps", "Application", "Bin", "Client", "Desktop", "Setup", "Installer", "Program"
+        "App", "Apps", "Application", "Applications", "Bin", "Client", "Desktop", "Setup", "Installer", "Program",
+        "Current", "Core", "Tool", "Tools", "Utils", "Utilities", "Common", "Data", "File", "Files",
+        "Release", "Debug", "Runtime", "Resource", "Resources", "Update", "Updater",
+        "Win32", "Win64", "x64", "x86", "Media", "Game", "Games", "Cloud", "Drive",
+        "Music", "Video", "Notes", "Studio", "Windows", "System", "Temp", "Cache",
+        "Config", "Local", "User", "Users", "Public", "Home", "Work", "Download", "Downloads", "Software"
     };
 
-    [GeneratedRegex(@"^v?\d+(\.\d+)+$")]
-    private static partial Regex VersionFolderRegex();
+    private static readonly Regex VersionFolderRegex = new(@"^v?\d+(\.\d+)+$", RegexOptions.Compiled);
 
     private static bool MatchesAnyToken(string target, List<string> tokens)
     {
         if (string.IsNullOrWhiteSpace(target)) return false;
-        return tokens.Any(t => target.Equals(t, StringComparison.OrdinalIgnoreCase) ||
-                               (t.Length >= 5 && target.Contains(t, StringComparison.OrdinalIgnoreCase)));
+        return tokens.Any(t =>
+            target.Equals(t, StringComparison.OrdinalIgnoreCase) ||
+            (t.Length >= 4 && (
+                target.StartsWith(t + " ", StringComparison.OrdinalIgnoreCase) ||
+                target.StartsWith(t + "-", StringComparison.OrdinalIgnoreCase) ||
+                target.StartsWith(t + "_", StringComparison.OrdinalIgnoreCase) ||
+                target.StartsWith(t + "(", StringComparison.OrdinalIgnoreCase))));
     }
 
-    private static bool IsProtectedDirectory(string fullPath)
+    public static bool IsSafeInstallDirectory(string? installLocation, string appName, bool inferred = false)
     {
-        var normalized = Path.GetFullPath(fullPath).TrimEnd('\\');
+        if (string.IsNullOrWhiteSpace(installLocation)) return false;
+        if (!Directory.Exists(installLocation)) return false;
+        return !IsSharedVendorDirectory(installLocation!, appName, inferred);
+    }
+
+    public static bool IsProtectedDirectory(string fullPath)
+    {
+        string normalized;
+        try
+        {
+            normalized = Path.GetFullPath(fullPath).TrimEnd('\\');
+        }
+        catch
+        {
+            return true;
+        }
+
+        var pathRoot = Path.GetPathRoot(normalized);
+        if (!string.IsNullOrEmpty(pathRoot) &&
+            normalized.Equals(pathRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
         foreach (var root in ProtectedRoots)
         {
-            if (string.IsNullOrWhiteSpace(root)) continue;
-            var r = Path.GetFullPath(root).TrimEnd('\\');
-            if (normalized.Equals(r, StringComparison.OrdinalIgnoreCase))
+            if (normalized.Equals(root, StringComparison.OrdinalIgnoreCase))
                 return true;
         }
 
@@ -315,33 +375,74 @@ public partial class LeftoverScannerService
         if (string.IsNullOrWhiteSpace(folderName) || ProtectedNames.Contains(folderName))
             return true;
 
-        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (normalized.StartsWith(winDir + "\\", StringComparison.OrdinalIgnoreCase))
+        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
+        if (!string.IsNullOrWhiteSpace(winDir) &&
+            (normalized.Equals(winDir, StringComparison.OrdinalIgnoreCase) ||
+             normalized.StartsWith(winDir + "\\", StringComparison.OrdinalIgnoreCase)))
+        {
             return true;
+        }
 
         return false;
     }
 
-    private static bool IsSharedVendorDirectory(string installLocation, string appName)
+    private static bool NameMatchesDirectory(string appName, string dirName)
+    {
+        if (string.IsNullOrWhiteSpace(appName) || string.IsNullOrWhiteSpace(dirName)) return false;
+        var cleaned = ParenRegex.Replace(VersionSuffixRegex.Replace(appName, ""), "").Trim();
+        return appName.Contains(dirName, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrWhiteSpace(cleaned) && dirName.Contains(cleaned, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsSharedVendorDirectory(string installLocation, string appName, bool inferred = false)
     {
         if (IsProtectedDirectory(installLocation)) return true;
-        var dirName = Path.GetFileName(installLocation.TrimEnd('\\'));
-        // Avoid deleting a top-level vendor folder like "Program Files\JetBrains" unless app name matches it
-        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        var parent = Path.GetDirectoryName(installLocation.TrimEnd('\\')) ?? "";
 
-        if ((parent.Equals(pf, StringComparison.OrdinalIgnoreCase) || parent.Equals(pf86, StringComparison.OrdinalIgnoreCase)) &&
-            !appName.Contains(dirName, StringComparison.OrdinalIgnoreCase))
+        string normalized;
+        try
         {
-            // Check if multiple unrelated subfolders exist
+            normalized = Path.GetFullPath(installLocation).TrimEnd('\\');
+        }
+        catch
+        {
+            return true;
+        }
+
+        var dirName = Path.GetFileName(normalized);
+        if (inferred && GenericFolderNames.Contains(dirName))
+            return true;
+
+        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles).TrimEnd('\\');
+        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86).TrimEnd('\\');
+        var localPrograms = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs").TrimEnd('\\');
+        var parent = (Path.GetDirectoryName(normalized) ?? "").TrimEnd('\\');
+        var pathRoot = (Path.GetPathRoot(normalized) ?? "").TrimEnd('\\');
+
+        bool isTopLevelContainer =
+            parent.Equals(pf, StringComparison.OrdinalIgnoreCase) ||
+            parent.Equals(pf86, StringComparison.OrdinalIgnoreCase) ||
+            parent.Equals(localPrograms, StringComparison.OrdinalIgnoreCase) ||
+            (!string.IsNullOrEmpty(pathRoot) && parent.Equals(pathRoot, StringComparison.OrdinalIgnoreCase));
+
+        if (isTopLevelContainer && !NameMatchesDirectory(appName, dirName))
+        {
+            bool hasUninstaller = File.Exists(Path.Combine(normalized, "unins000.exe")) ||
+                                  File.Exists(Path.Combine(normalized, "uninstall.exe"));
+            if (inferred && !hasUninstaller)
+                return true;
+
             try
             {
-                if (Directory.GetDirectories(installLocation).Length > 4 && !File.Exists(Path.Combine(installLocation, "unins000.exe")))
+                if (Directory.GetDirectories(normalized).Length > 1 && !hasUninstaller)
                     return true;
             }
-            catch { }
+            catch
+            {
+                return true;
+            }
         }
+
         return false;
     }
 
@@ -373,12 +474,9 @@ public partial class LeftoverScannerService
         }
     }
 
-    [GeneratedRegex(@"\s+(v?\d+(\.\d+)+|x64|x86|64-bit|32-bit)\s*$", RegexOptions.IgnoreCase)]
-    private static partial Regex VersionSuffixRegex();
+    private static readonly Regex VersionSuffixRegex = new(@"\s+(v?\d+(\.\d+)+|x64|x86|64-bit|32-bit)\s*$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    [GeneratedRegex(@"\s*\([^)]*\)\s*")]
-    private static partial Regex ParenRegex();
+    private static readonly Regex ParenRegex = new(@"\s*\([^)]*\)\s*", RegexOptions.Compiled);
 
-    [GeneratedRegex(@"\b(Inc\.?|Corp\.?|Corporation|Ltd\.?|Co\.?,?\s*Ltd\.?|LLC|GmbH)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex CompanySuffixRegex();
+    private static readonly Regex CompanySuffixRegex = new(@"\b(Inc\.?|Corp\.?|Corporation|Ltd\.?|Co\.?,?\s*Ltd\.?|LLC|GmbH)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 }

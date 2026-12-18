@@ -3,6 +3,7 @@ import type { CleanupSnapshot, InstalledApp, LeftoverItem, UninstallProgressEven
 interface PendingRequest {
   resolve: (data: any) => void;
   reject: (err: Error) => void;
+  timer: number;
 }
 
 declare global {
@@ -42,15 +43,21 @@ class NativeBridge {
     this.initialized = true;
 
     window.chrome?.webview?.addEventListener('message', (event) => {
-      const msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+      let msg: any;
+      try {
+        msg = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+      } catch {
+        return;
+      }
       if (!msg) return;
 
       if (msg.type === 'response' && msg.requestId) {
         const req = this.pending.get(msg.requestId);
         if (req) {
           this.pending.delete(msg.requestId);
+          window.clearTimeout(req.timer);
           if (msg.ok) req.resolve(msg.data);
-          else req.reject(new Error(msg.data?.error ?? '操作失败'));
+          else req.reject(new Error(msg.data?.error ?? msg.data?.message ?? '操作失败'));
         }
         return;
       }
@@ -101,14 +108,19 @@ class NativeBridge {
     window.chrome.webview.postMessage({ action, payload });
   }
 
-  private request<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
+  private request<T>(action: string, payload?: Record<string, unknown>, timeoutMs = 60000): Promise<T> {
     if (!window.chrome?.webview) {
       return Promise.reject(new Error('WebView2 bridge unavailable'));
     }
 
     const requestId = `req_${++this.reqCounter}_${Date.now()}`;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(requestId, { resolve, reject });
+      const timer = window.setTimeout(() => {
+        if (this.pending.delete(requestId)) {
+          reject(new Error('请求超时，请稍后重试'));
+        }
+      }, timeoutMs);
+      this.pending.set(requestId, { resolve, reject, timer });
       window.chrome!.webview!.postMessage({ action, requestId, payload });
     });
   }
@@ -169,7 +181,7 @@ class NativeBridge {
   }
 
   public async restoreSnapshot(snapshotId: string): Promise<{ ok: boolean; message: string; snapshot?: CleanupSnapshot }> {
-    return await this.request('snapshots.restore', { snapshotId });
+    return await this.request('snapshots.restore', { snapshotId }, 180000);
   }
 
   public async clearSnapshots(): Promise<{ clearedCount: number }> {

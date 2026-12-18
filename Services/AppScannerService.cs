@@ -74,10 +74,12 @@ public partial class AppScannerService
                         var installDate = FormatInstallDate(subKey.GetValue("InstallDate")?.ToString());
                         var installLocation = NormalizePath(subKey.GetValue("InstallLocation")?.ToString());
                         var displayIcon = subKey.GetValue("DisplayIcon")?.ToString()?.Trim() ?? string.Empty;
+                        bool installLocationInferred = false;
 
                         if (string.IsNullOrWhiteSpace(installLocation))
                         {
                             installLocation = InferInstallLocationFast(uninstallString, displayIcon);
+                            installLocationInferred = !string.IsNullOrWhiteSpace(installLocation);
                         }
 
                         long sizeBytes = 0;
@@ -114,6 +116,7 @@ public partial class AppScannerService
                             InstallerType = installerType,
                             SilentSupported = silentSupported,
                             InstallLocation = installLocation,
+                            InstallLocationInferred = installLocationInferred,
                             UninstallString = uninstallString,
                             QuietUninstallString = quietUninstallString,
                             DisplayIcon = displayIcon,
@@ -164,6 +167,7 @@ public partial class AppScannerService
             using var repoKey = Registry.CurrentUser.OpenSubKey(repoKeyPath);
             if (repoKey == null) return [];
 
+            var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
             var entries = new List<(string FullName, string RegDisplayName, string InstallLocation)>();
             foreach (var subName in repoKey.GetSubKeyNames())
             {
@@ -176,11 +180,12 @@ public partial class AppScannerService
                     var root = sub.GetValue("PackageRootFolder")?.ToString()?.Trim();
                     if (string.IsNullOrWhiteSpace(root)) continue;
 
-                    // Skip inbox Windows system apps
-                    if (root.StartsWith(@"C:\Windows\SystemApps", StringComparison.OrdinalIgnoreCase) ||
-                        root.StartsWith(@"C:\Windows\SystemResources", StringComparison.OrdinalIgnoreCase) ||
-                        root.StartsWith(@"C:\Windows\ImmersiveControlPanel", StringComparison.OrdinalIgnoreCase) ||
-                        root.StartsWith(@"C:\Windows\PrintDialog", StringComparison.OrdinalIgnoreCase))
+                    // Skip inbox Windows system apps (use actual Windows directory, not hardcoded C:\Windows)
+                    if (!string.IsNullOrWhiteSpace(winDir) &&
+                        (root.StartsWith(winDir + @"\SystemApps", StringComparison.OrdinalIgnoreCase) ||
+                         root.StartsWith(winDir + @"\SystemResources", StringComparison.OrdinalIgnoreCase) ||
+                         root.StartsWith(winDir + @"\ImmersiveControlPanel", StringComparison.OrdinalIgnoreCase) ||
+                         root.StartsWith(winDir + @"\PrintDialog", StringComparison.OrdinalIgnoreCase)))
                         continue;
 
                     var regDisplay = sub.GetValue("DisplayName")?.ToString() ?? string.Empty;
@@ -307,7 +312,7 @@ public partial class AppScannerService
                 app.InstallerType = "Inno";
                 app.SilentSupported = true;
             }
-            else if (ContainsAscii(span, "WiX Burn") || ContainsAscii(span, "Burn"))
+            else if (ContainsAscii(span, "WiX Burn") || ContainsAscii(span, "WixBundle") || ContainsAscii(span, ".wixburn"))
             {
                 app.InstallerType = "WiX";
                 app.SilentSupported = true;
@@ -346,22 +351,39 @@ public partial class AppScannerService
         {
             long total = 0;
             int fileCount = 0;
-            var opts = new EnumerationOptions
+            var stack = new Stack<string>();
+            stack.Push(dir);
+            while (stack.Count > 0)
             {
-                RecurseSubdirectories = true,
-                IgnoreInaccessible = true,
-                AttributesToSkip = FileAttributes.ReparsePoint
-            };
-
-            foreach (var file in Directory.EnumerateFiles(dir, "*", opts))
-            {
-                if ((fileCount & 63) == 0 && ct.IsCancellationRequested)
+                if (ct.IsCancellationRequested)
                     return total;
+
+                var current = stack.Pop();
+                try
+                {
+                    foreach (var file in Directory.GetFiles(current))
+                    {
+                        try
+                        {
+                            total += new FileInfo(file).Length;
+                            if (++fileCount >= 1200) return total;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
 
                 try
                 {
-                    total += new FileInfo(file).Length;
-                    if (++fileCount >= 1200) break;
+                    foreach (var sub in Directory.GetDirectories(current))
+                    {
+                        try
+                        {
+                            if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue;
+                        }
+                        catch { continue; }
+                        stack.Push(sub);
+                    }
                 }
                 catch { }
             }
@@ -463,7 +485,7 @@ public partial class AppScannerService
     private static string CleanStoreName(string name)
     {
         if (string.IsNullOrWhiteSpace(name)) return "Store App";
-        var parts = name.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var parts = name.Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
         return parts.Length > 1 ? parts[^1] : name;
     }
 
@@ -488,7 +510,7 @@ public partial class AppScannerService
              releaseType.Contains("Hotfix", StringComparison.OrdinalIgnoreCase)))
             return true;
 
-        if (KbPatchRegex().IsMatch(keyName))
+                        if (KbPatchRegex.IsMatch(keyName))
             return true;
 
         return false;
@@ -503,7 +525,7 @@ public partial class AppScannerService
         var combined = $"{quietUninstallString} {uninstallString}";
 
         if (combined.Contains("msiexec", StringComparison.OrdinalIgnoreCase) ||
-            MsiGuidRegex().IsMatch(combined) ||
+                        MsiGuidRegex.IsMatch(combined) ||
             (subKey.GetValue("WindowsInstaller") is int wi && wi == 1))
         {
             return ("MSI", true);
@@ -575,8 +597,9 @@ public partial class AppScannerService
         var dir = Path.GetDirectoryName(exePath);
         if (string.IsNullOrWhiteSpace(dir)) return false;
 
-        var winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        if (dir.StartsWith(winDir, StringComparison.OrdinalIgnoreCase)) return false;
+        if (LeftoverScannerService.IsProtectedDirectory(dir))
+            return false;
+
         return true;
     }
 
@@ -599,13 +622,9 @@ public partial class AppScannerService
 
     private static string ComputeStableId(string input)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return Convert.ToHexString(hash)[..16].ToLowerInvariant();
+        return input.Sha256Hex(16);
     }
 
-    [GeneratedRegex(@"\{[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}")]
-    private static partial Regex MsiGuidRegex();
-
-    [GeneratedRegex(@"^(KB\d+|Security Update|Update for)", RegexOptions.IgnoreCase)]
-    private static partial Regex KbPatchRegex();
+    private static readonly Regex MsiGuidRegex = new(@"\{[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\}", RegexOptions.Compiled);
+    private static readonly Regex KbPatchRegex = new(@"^(KB\d+|Security Update|Update for)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 }

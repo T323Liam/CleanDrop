@@ -5,11 +5,12 @@ import { formatBytes } from '../bridge';
 
 interface StatusPillProps {
   event: UninstallProgressEvent | null;
+  restoringId?: string | null;
   onUndo: (snapshotId: string) => void;
   onDismiss: () => void;
 }
 
-export function StatusPill({ event, onUndo, onDismiss }: StatusPillProps) {
+export function StatusPill({ event, restoringId, onUndo, onDismiss }: StatusPillProps) {
   return (
     <AnimatePresence>
       {event && (
@@ -69,11 +70,12 @@ export function StatusPill({ event, onUndo, onDismiss }: StatusPillProps) {
 
             {event.stage === 'completed' && event.snapshotId && (
               <button
+                disabled={restoringId === event.snapshotId}
                 onClick={() => onUndo(event.snapshotId!)}
-                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer"
+                className="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium bg-black/5 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/16 text-[var(--text-primary)] transition-colors cursor-pointer disabled:opacity-50"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                撤销残留
+                <RotateCcw className={`w-3.5 h-3.5 ${restoringId === event.snapshotId ? 'animate-spin' : ''}`} />
+                {restoringId === event.snapshotId ? '还原中...' : '撤销残留'}
               </button>
             )}
 
